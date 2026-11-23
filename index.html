@@ -44,6 +44,7 @@
   <section class="period" id="period" aria-label="Period totals">
     <div><span class="label">Income</span><span class="big num inc" id="pInc">–</span></div>
     <div><span class="label">Expenses</span><span class="big num exp" id="pExp">–</span></div>
+    <div id="pOutBox" hidden><span class="label">Set aside</span><span class="big num sav" id="pOut">–</span></div>
     <div><span class="label">Total</span><span class="big num" id="pTot">–</span></div>
   </section>
 
@@ -68,8 +69,8 @@
 <div class="overlay" id="sheet" hidden>
   <form class="sheet" id="sheetForm" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" autocomplete="off">
     <div class="sheet-head"><h2 id="sheetTitle">New transaction</h2><button type="button" class="icon-btn" id="sheetClose">Close</button></div>
-    <div class="seg" id="typeSeg" role="group" aria-label="Type">
-      <button type="button" data-t="income">Income</button><button type="button" data-t="expense">Expense</button><button type="button" data-t="transfer">Transfer</button>
+    <div class="seg type-grid" id="typeSeg" role="group" aria-label="Type">
+      <button type="button" data-t="income">Income</button><button type="button" data-t="expense">Expense</button><button type="button" data-t="transfer">Transfer</button><button type="button" data-t="savings">Savings</button><button type="button" data-t="investment">Investment</button><button type="button" data-t="insurance">Insurance</button>
     </div>
     <div class="row2">
       <div class="field"><label class="label" for="tDate">Date</label><input id="tDate" type="date" required></div>
@@ -83,6 +84,7 @@
     <div class="field" id="fPick"><span class="label">Category</span>
       <button type="button" class="pick-btn" id="pickBtn" aria-haspopup="dialog"><span class="avatar" id="pickAv" aria-hidden="true"></span><span class="pick-txt"><b id="pickName"></b><small id="pickSub"></small></span><span class="chev" aria-hidden="true">›</span></button>
     </div>
+    <div class="field" id="fGoal" hidden><label class="label" for="tGoal">Add to a savings goal</label><select id="tGoal"></select></div>
     <div class="row2">
       <div class="field" id="fCat"><label class="label" for="tCat">Category</label><select id="tCat"></select></div>
       <div class="field" id="fSub" hidden><label class="label" for="tSub">Subcategory</label><select id="tSub"></select></div>
@@ -118,7 +120,7 @@
 <!-- category picker -->
 <div class="overlay picker" id="picker" hidden>
   <div class="sheet pick-sheet" role="dialog" aria-modal="true" aria-labelledby="pickTitle">
-    <div class="sheet-head"><button type="button" class="icon-btn" id="pickBack" hidden>‹ Back</button><h2 id="pickTitle">Choose a category</h2><button type="button" class="icon-btn" id="pickClose">Close</button></div>
+    <div class="sheet-head"><button type="button" class="icon-btn" id="pickBack" hidden>‹ Back</button><h2 id="pickTitle">Choose a category</h2><button type="button" class="icon-btn" id="pickEdit">Edit</button><button type="button" class="icon-btn" id="pickClose">Close</button></div>
     <div id="pickBody" class="stack-sm"></div>
   </div>
 </div>

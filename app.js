@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const WARN_AT = 0.8;
   const KEY = 'spending-ledger-app-v1';
-  const APP_VERSION = '15';
+  const APP_VERSION = '16';
   const SNAP_KEY = 'spending-ledger-safety-copy';
   const SW = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6', '--c7', '--c8'];
   const GROUPS = ['Cash', 'Bank account', 'Mobile money', 'Card', 'Savings', 'Loan', 'Other'];
@@ -12,6 +12,17 @@
   const FREQS = { weekly: 'Every week', biweekly: 'Every 2 weeks', monthly: 'Every month', yearly: 'Every year' };
   const DEF_EXP = [['Food', ['Groceries', 'Eating out', 'Snacks']], ['Transport', ['Fuel', 'Ride-hailing', 'Public transport']], ['Rent & housing', []], ['Utilities', ['Electricity', 'Water', 'Airtime & data', 'Internet']], ['Shopping', ['Clothes', 'Household']], ['Health', []], ['Education', []], ['Entertainment', ['Subscriptions', 'Outings']], ['Gifts & giving', []], ['Other', []]];
   const DEF_INC = [['Salary', []], ['Allowance', []], ['Bonus', []], ['Side income', []], ['Other income', []]];
+  // Entry types. Savings, investments and insurance come out of income like spending, but are reported as
+  // money set aside rather than spent, so budgets and spending figures stay about day-to-day costs.
+  const TYPES = [['income', 'Income'], ['expense', 'Expense'], ['transfer', 'Transfer'], ['savings', 'Savings'], ['investment', 'Investment'], ['insurance', 'Insurance']];
+  const SET_ASIDE = ['savings', 'investment', 'insurance'];
+  const CAT_KEY = { expense: 'categories', income: 'incomeCategories', savings: 'savingsCategories', investment: 'investCategories', insurance: 'insureCategories' };
+  const CAT_TYPES = [['expense', 'Expenses'], ['income', 'Income'], ['savings', 'Savings'], ['investment', 'Investments'], ['insurance', 'Insurance']];
+  const TYPE_CLS = { income: 'inc', expense: 'exp', transfer: 'xfer', savings: 'sav', investment: 'inv', insurance: 'ins' };
+  const typeLabel = t => (TYPES.find(x => x[0] === t) || [t, t])[1];
+  const DEF_SAV = [['Emergency fund', []], ['Susu', []], ['Fixed deposit', []], ['Savings account', []]];
+  const DEF_INV = [['Treasury bills', []], ['Stocks', []], ['Mutual funds', []], ['Pension (Tier 3)', []], ['Real estate', []]];
+  const DEF_INS = [['Health', []], ['Life', []], ['Car', []], ['Funeral', []], ['Property', []]];
   const DEF_ACC = [['Cash', 'Cash'], ['Bank account', 'Bank account'], ['Mobile money', 'Mobile money'], ['Card', 'Card']];
 
   const pad = n => String(n).padStart(2, '0');
@@ -47,13 +58,14 @@
     return {
       v: 1, currency: 'USD', onboarded: false, lastBackup: null,
       categories: mkCats(DEF_EXP), incomeCategories: mkCats(DEF_INC, 1).map(({ limitCents, ...c }) => c),
+      savingsCategories: mkCats(DEF_SAV, 2).map(({ limitCents, ...c }) => c), investCategories: mkCats(DEF_INV, 3).map(({ limitCents, ...c }) => c), insureCategories: mkCats(DEF_INS, 6).map(({ limitCents, ...c }) => c),
       accounts: DEF_ACC.map(([name, group]) => ({ id: uid(), name, group, openingCents: 0 })),
       txs: [], recurring: [], goals: [], pin: null,
     };
   }
   function normalize(d) {
     const f = fresh();
-    for (const k of ['categories', 'incomeCategories', 'accounts', 'txs', 'recurring', 'goals']) if (!Array.isArray(d[k])) d[k] = f[k];
+    for (const k of ['categories', 'incomeCategories', 'savingsCategories', 'investCategories', 'insureCategories', 'accounts', 'txs', 'recurring', 'goals']) if (!Array.isArray(d[k])) d[k] = f[k];
     d.currency = d.currency || 'USD';
     d.txs.forEach(t => { t.type = t.type || 'expense'; t.month = t.month || monthOf(t.date); });
     if (d.carryOver === undefined) d.carryOver = true;
@@ -90,11 +102,21 @@
   const parseAmount = (s, allowNeg) => { const v = parseFloat(String(s).replace(/[^0-9.\-]/g, '')); if (!isFinite(v)) return null; if (!allowNeg && v <= 0) return null; return Math.round(v * 100); };
   const expCat = id => data.categories.find(c => c.id === id);
   const incCat = id => data.incomeCategories.find(c => c.id === id);
-  const catOf = t => t.type === 'income' ? incCat(t.categoryId) : expCat(t.categoryId);
+  const catsOf = type => data[CAT_KEY[type]] || [];
+  const findCatIn = (type, id) => catsOf(type).find(c => c.id === id);
+  const catOf = t => findCatIn(t.type, t.categoryId);
   const subOf = t => { const c = catOf(t); return c && t.subId ? (c.subs || []).find(x => x.id === t.subId) : null; };
   const accOf = id => data.accounts.find(a => a.id === id);
   const monthTxs = (m = ui.month) => data.txs.filter(t => t.month === m);
-  const totals = list => { let inc = 0, exp = 0; list.forEach(t => { if (t.type === 'income') inc += t.amountCents; else if (t.type === 'expense') exp += t.amountCents; }); return { inc, exp, tot: inc - exp }; };
+  const totals = list => {
+    const o = { inc: 0, exp: 0, sav: 0, inv: 0, ins: 0 }, k = { income: 'inc', expense: 'exp', savings: 'sav', investment: 'inv', insurance: 'ins' };
+    list.forEach(t => { if (k[t.type]) o[k[t.type]] += t.amountCents; });
+    o.out = o.sav + o.inv + o.ins; o.tot = o.inc - o.exp - o.out; return o;
+  };
+  // Money in (+) or out (-) of what is left to use; transfers only move money between accounts.
+  const flowOf = t => t.type === 'income' ? t.amountCents : t.type === 'transfer' ? 0 : -t.amountCents;
+  // Share of income not spent: kept as cash, saved or invested. Insurance counts as a cost.
+  const keptRate = t => t.inc ? (t.inc - t.exp - t.ins) / t.inc : null;
   const spentIn = (list, catId, skipId) => list.reduce((s, t) => s + (t.type === 'expense' && t.categoryId === catId && t.id !== skipId ? t.amountCents : 0), 0);
   const levelOf = (spent, limit) => limit == null ? 'none' : spent > limit ? 'over' : spent >= limit * WARN_AT ? 'warn' : 'ok';
   /* ---------- month to month ---------- */
@@ -102,7 +124,7 @@
   // Money brought into month m: what was left (income minus spending) at the end of every earlier month.
   function carryIn(m) {
     if (data.carryOver === false) return 0;
-    return memoGet(`carry|${m}`, () => data.txs.reduce((s, t) => t.month >= m ? s : s + (t.type === 'income' ? t.amountCents : t.type === 'expense' ? -t.amountCents : 0), 0));
+    return memoGet(`carry|${m}`, () => data.txs.reduce((s, t) => t.month >= m ? s : s + flowOf(t), 0));
   }
   // A category's limit in month m: its monthly limit plus whatever it left unspent the month before.
   function limitFor(c, m) {
@@ -115,7 +137,7 @@
     let b = a.openingCents || 0;
     data.txs.forEach(t => {
       if (t.type === 'income' && t.accountId === a.id) b += t.amountCents;
-      else if (t.type === 'expense' && t.accountId === a.id) b -= t.amountCents;
+      else if ((t.type === 'expense' || SET_ASIDE.includes(t.type)) && t.accountId === a.id) b -= t.amountCents;
       else if (t.type === 'transfer') { if (t.accountId === a.id) b -= t.amountCents; if (t.toAccountId === a.id) b += t.amountCents; }
     });
     return b;
@@ -165,7 +187,8 @@
       if (r.paused) return;
       let guard = 0;
       while (r.next <= today && guard++ < 400) {
-        data.txs.push({ id: uid(), type: r.type, amountCents: r.amountCents, categoryId: r.categoryId || null, subId: r.subId || null, accountId: r.accountId || null, toAccountId: r.toAccountId || null, note: r.note || '', date: r.next, month: monthOf(r.next), createdAt: Date.now(), recurringId: r.id });
+        const made = { id: uid(), type: r.type, amountCents: r.amountCents, categoryId: r.categoryId || null, subId: r.subId || null, accountId: r.accountId || null, toAccountId: r.toAccountId || null, goalId: r.goalId || null, note: r.note || '', date: r.next, month: monthOf(r.next), createdAt: Date.now(), recurringId: r.id };
+        data.txs.push(made); if (made.goalId) syncGoalFor(made);
         n++; r.next = nextDate(r.next, r.freq, r.anchorDay);
       }
     });
@@ -192,7 +215,7 @@
     $('period').hidden = !((ui.tab === 'trans' && !heroOn) || (ui.tab === 'stats' && sub === 'categories'));
     const list = yearView ? data.txs.filter(t => t.month.startsWith(ui.month.slice(0, 4))) : monthTxs();
     const t = totals(list);
-    $('pInc').dataset.cents = t.inc; $('pExp').dataset.cents = t.exp; $('pTot').dataset.cents = t.tot;
+    $('pInc').dataset.cents = t.inc; $('pExp').dataset.cents = t.exp; $('pTot').dataset.cents = t.tot; $('pOut').dataset.cents = t.out; $('pOutBox').hidden = !t.out;
     countUp($('period'));
     renderHero(heroOn);
     $('fab').hidden = ui.tab === 'more' || ui.tab === 'home';
@@ -250,7 +273,8 @@
       el('div', { class: 'hero-row' },
         carry ? el('span', {}, el('i', { class: 'arrow', text: '↪' }), `From ${prevName} `, el('b', { class: 'num', 'data-k': 'heroCarry', 'data-cents': carry })) : null,
         el('span', {}, el('i', { class: 'arrow', text: '↑' }), 'In ', el('b', { class: 'num', 'data-k': 'heroInc', 'data-cents': t.inc })),
-        el('span', {}, el('i', { class: 'arrow', text: '↓' }), 'Out ', el('b', { class: 'num', 'data-k': 'heroExp', 'data-cents': t.exp })))), jarBtn),
+        el('span', {}, el('i', { class: 'arrow', text: '↓' }), 'Out ', el('b', { class: 'num', 'data-k': 'heroExp', 'data-cents': t.exp })),
+        t.out ? el('span', {}, el('i', { class: 'arrow', text: '◎' }), 'Set aside ', el('b', { class: 'num', 'data-k': 'heroOut', 'data-cents': t.out })) : null)), jarBtn),
       pct != null ? el('div', { class: 'hero-meter', role: 'img', 'aria-label': `${Math.round(pct)}% of budget used` }, el('i', { class: levelOf(used, budget), style: `width:${pct}%` })) : null,
       el('div', { class: 'hero-foot', text: pct != null ? `${money(budget - used)} of your ${money(budget)} budget left to spend` : 'Set limits in Budget to see how much is left to spend.' })].filter(Boolean));
     countUp(h);
@@ -445,7 +469,7 @@
     const card = el('section', { class: 'day' },
       el('div', { class: 'day-head' },
         el('span', { class: 'd', text: d.getDate() }),
-        el('span', { class: 'wd' }, el('b', { class: wd === 0 ? 'sun' : wd === 6 ? 'sat' : '', text: d.toLocaleDateString(undefined, { weekday: 'short' }) }), d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })),
+        el('span', { class: 'wd' }, el('b', { class: wd === 0 ? 'sun' : wd === 6 ? 'sat' : '', text: d.toLocaleDateString(undefined, { weekday: 'short' }) }), d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' }), t.out ? el('span', { class: 'sav day-out', text: `Set aside ${money(t.out)}` }) : null),
         el('span', { class: 'num inc', text: t.inc ? money(t.inc) : '' }),
         el('span', { class: 'num exp', text: t.exp ? money(t.exp) : '' })));
     list.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).forEach(x => card.append(txRow(x)));
@@ -455,7 +479,7 @@
     const c = catOf(x), sub = subOf(x), a = accOf(x.accountId), to = accOf(x.toAccountId);
     const catName = x.type === 'transfer' ? 'Transfer' : c ? c.name : 'Uncategorised';
     const accText = x.type === 'transfer' ? `${a ? a.name : '?'} → ${to ? to.name : '?'}` : a ? a.name : '';
-    const cls = x.type === 'income' ? 'inc' : x.type === 'expense' ? 'exp' : 'xfer';
+    const cls = TYPE_CLS[x.type] || 'xfer';
     const color = x.type === 'transfer' ? 'var(--xfer)' : c ? `var(${c.color})` : 'var(--muted)';
     const title = x.note || (sub ? sub.name : catName);
     const line2 = [x.type === 'transfer' ? null : sub ? `${catName} · ${sub.name}` : catName, accText].filter(Boolean).join(' · ');
@@ -540,16 +564,16 @@
   function viewStats() {
     const type = ui.statsType, list = monthTxs().filter(t => t.type === type);
     const groups = new Map(); list.forEach(t => { const k = t.categoryId || 'none'; groups.set(k, (groups.get(k) || 0) + t.amountCents); });
-    const rows = [...groups.entries()].map(([id, v]) => { const c = type === 'income' ? incCat(id) : expCat(id); return { id, v, name: c ? c.name : 'Uncategorised', color: c ? `var(${c.color})` : 'var(--muted)' }; }).sort((a, b) => b.v - a.v);
+    const rows = [...groups.entries()].map(([id, v]) => { const c = findCatIn(type, id); return { id, v, name: c ? c.name : 'Uncategorised', color: c ? `var(${c.color})` : 'var(--muted)' }; }).sort((a, b) => b.v - a.v);
     const total = rows.reduce((s, r) => s + r.v, 0);
-    const seg = el('div', { class: 'seg' }, ['expense', 'income'].map(t => el('button', { type: 'button', 'data-t': t, 'aria-pressed': String(type === t), text: t === 'expense' ? 'Expenses' : 'Income', onclick: () => { ui.statsType = t; ui.statsCat = null; render(); } })));
+    const seg = el('div', { class: 'seg scroll' }, CAT_TYPES.map(([t, label]) => el('button', { type: 'button', 'data-t': t, 'aria-pressed': String(type === t), text: label, onclick: () => { ui.statsType = t; ui.statsCat = null; render(); } })));
     const panel = el('div', { class: 'panel' }, seg);
     if (!total) { panel.append(el('div', { class: 'empty-state', text: `No ${type === 'expense' ? 'expenses' : 'income'} in ${monthName(ui.month)}.` })); return panel; }
     const R = 70, C = 2 * Math.PI * R; let off = 0, arcs = '';
     rows.forEach(r => { const len = r.v / total * C; arcs += `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${r.color}" stroke-width="30" stroke-dasharray="${Math.max(0, len - (rows.length > 1 ? 1.5 : 0))} ${C}" stroke-dashoffset="${-off}"/>`; off += len; });
     const donut = svgEl(`<svg class="donut" viewBox="0 0 200 200" role="img" aria-label="Share by category"><g transform="rotate(-90 100 100)"><circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--sunk)" stroke-width="30"/>${arcs}</g><text x="100" y="97" text-anchor="middle" font-size="17">${compact(total)}</text><text class="sub" x="100" y="117" text-anchor="middle" font-size="11">${type === 'expense' ? 'spent' : 'received'}</text></svg>`);
     const legend = el('div', { class: 'legend' }, rows.map(r => el('button', { type: 'button', class: 'lg', 'aria-pressed': String(ui.statsCat === r.id), onclick: () => { ui.statsCat = ui.statsCat === r.id ? null : r.id; render(); } },
-      el('span', { class: 'pct', style: `background:${r.color}`, text: `${Math.round(r.v / total * 100)}%` }), el('span', { class: 'nm', text: r.name }), el('span', { class: `num ${type === 'income' ? 'inc' : 'exp'}`, text: money(r.v) }))));
+      el('span', { class: 'pct', style: `background:${r.color}`, text: `${Math.round(r.v / total * 100)}%` }), el('span', { class: 'nm', text: r.name }), el('span', { class: `num ${TYPE_CLS[type]}`, text: money(r.v) }))));
     panel.append(el('div', { class: 'stats-top' }, donut, legend));
     const box = el('div', { class: 'stack' }, panel);
     if (ui.statsCat) {
@@ -566,8 +590,8 @@
     const total = [...parts.values()].reduce((a, b) => a + b, 0);
     return el('div', { class: 'panel' }, el('h3', { text: 'By subcategory' }), el('div', { class: 'subbars' },
       [...parts.entries()].sort((a, b) => b[1] - a[1]).map(([n, v]) => el('div', { class: 'subbar' },
-        el('div', { class: 'b-row' }, el('span', { text: n }), el('span', { class: `num ${type === 'income' ? 'inc' : 'exp'}`, text: `${money(v)} · ${Math.round(v / total * 100)}%` })),
-        el('div', { class: 'bar' }, el('i', { style: `width:${v / total * 100}%;background:var(${type === 'income' ? '--inc' : '--exp'})` }))))));
+        el('div', { class: 'b-row' }, el('span', { text: n }), el('span', { class: `num ${TYPE_CLS[type]}`, text: `${money(v)} · ${Math.round(v / total * 100)}%` })),
+        el('div', { class: 'bar' }, el('i', { style: `width:${v / total * 100}%;background:var(--${TYPE_CLS[type]})` }))))));
   }
 
   /* ---------- Stats: insights ---------- */
@@ -580,7 +604,7 @@
       const p = Math.round((a - b) / b * 100), bad = upIsBad ? p > 0 : p < 0;
       return el('span', { class: `delta ${p === 0 ? 'hint' : bad ? 'bad' : 'good'}`, text: `${p > 0 ? '▲' : p < 0 ? '▼' : '•'} ${Math.abs(p)}% vs ${monthName(prevM, { month: 'short' })}` });
     };
-    const rate = cur.inc ? Math.round((cur.inc - cur.exp) / cur.inc * 100) : null;
+    const rate = cur.inc ? Math.round(keptRate(cur) * 100) : null;
     const avg = elapsed ? Math.round(cur.exp / elapsed) : 0;
     const budget = data.categories.reduce((s, c) => s + (limitFor(c, m) || 0), 0);
     const proj = isCur ? avg * daysIn(m) : null;
@@ -659,7 +683,7 @@
     const trend = months.map(k => ({ m: k, ...totals(monthTxs(k).filter(t => k !== m || dayOf(t) <= upTo)) }));
     const history = trend.slice(0, 5).filter(x => x.inc || x.exp), avg6 = history.length ? Math.round(history.reduce((s, x) => s + x.exp, 0) / history.length) : null;
     const top = mt.filter(t => t.type === 'expense').sort((a, b) => b.amountCents - a.amountCents).slice(0, 8);
-    const rate = t => t.inc ? (t.inc - t.exp) / t.inc : null;
+    const rate = keptRate;
     const capped = data.categories.filter(c => limitFor(c, m) != null);
     const budget = capped.reduce((s, c) => s + limitFor(c, m), 0), used = capped.reduce((s, c) => s + (gC.get(c.id) || 0), 0);
     const over = capped.map(c => ({ c, over: (gC.get(c.id) || 0) - limitFor(c, m) })).filter(x => x.over > 0).sort((a, b) => b.over - a.over);
@@ -691,6 +715,7 @@
     if (cats[0] && cur.exp) F.push({ tone: 'info', text: `${cats[0].name} was your biggest category, ${Math.round(cats[0].share * 100)}% of spending${cats[1] ? `, followed by ${cats[1].name} (${Math.round(cats[1].share * 100)}%)` : ''}.` });
     if (over.length) F.push({ tone: 'bad', text: `Over budget: ${over.slice(0, 3).map(x => `${x.c.name} by ${fmt(x.over)}`).join(', ')}.` });
     else if (budget) F.push({ tone: 'good', text: `All ${capped.length} budgets are within their limits, with ${Math.round(used / budget * 100)}% of the ${fmt(budget)} total used.` });
+    if (cur.out) { const bits = [['savings', cur.sav], ['investments', cur.inv], ['insurance', cur.ins]].filter(x => x[1]).map(([n, v]) => `${n} ${fmt(v)}`); F.push({ tone: 'good', text: `You set aside ${fmt(cur.out)} from income: ${bits.join(', ')}.` }); }
     if (rate(cur) != null) F.push({ tone: rate(cur) >= 0.2 ? 'good' : rate(cur) >= 0 ? 'info' : 'bad', text: `You kept ${Math.round(rate(cur) * 100)}% of your income${rate(same) != null ? ` (${Math.round(rate(same) * 100)}% in ${sameLabel})` : ''}.` });
     if (avg6 && cur.exp && !partial) { const v = Math.round((cur.exp - avg6) / avg6 * 100); F.push({ tone: v > 0 ? 'bad' : 'good', text: `${mName} was ${Math.abs(v)}% ${v > 0 ? 'above' : 'below'} your recent monthly average of ${fmt(avg6)}.` }); }
     if (upTo) F.push({ tone: noSpend >= upTo / 3 ? 'good' : 'info', text: `${noSpend} of ${upTo} days had no spending.` });
@@ -1043,13 +1068,13 @@
       heroArt(), el('div', { class: 'hh-spark' }, sparkSvg(balTrend, 'rgba(160,255,200,.95)', 240, 60)));
     // four headline figures with six-month trends
     const months = R.trend;
-    const rateOf = t => t.inc ? Math.round((t.inc - t.exp) / t.inc * 100) : 0;
+    const rateOf = t => t.inc ? Math.round(keptRate(t) * 100) : 0;
     const kpi = (icon, tint, label, value, delta, tone, series, color) => el('div', { class: 'hk' },
       el('span', { class: `hk-ico ${tint}` }, ico(icon)), el('div', { class: 'hk-txt' }, el('span', { class: 'hk-label', text: label }), el('b', { class: 'hk-val num', text: value }),
         delta ? el('span', { class: `hk-delta ${tone}`, text: delta }) : null), sparkSvg(series, color, 180, 26));
     const pctD = (a, b, upGood) => { if (!b) return [null, 'flat']; const v = Math.round((a - b) / Math.abs(b) * 100); return [`${v >= 0 ? '↑' : '↓'} ${Math.abs(v)}%`, v === 0 ? 'flat' : (v > 0) === upGood ? 'good' : 'bad']; };
     const [dI, tI] = pctD(R.cur.inc, R.same.inc, true), [dE, tE] = pctD(R.cur.exp, R.same.exp, false);
-    const rNow = R.cur.inc ? Math.round((R.cur.inc - R.cur.exp) / R.cur.inc * 100) : null, rThen = R.same.inc ? Math.round((R.same.inc - R.same.exp) / R.same.inc * 100) : null;
+    const rNow = R.cur.inc ? Math.round(keptRate(R.cur) * 100) : null, rThen = R.same.inc ? Math.round(keptRate(R.same) * 100) : null;
     const kpis = el('section', { class: 'home-kpis' },
       kpi('wallet', 't-acc', 'Balance', money(balance), balPct != null ? `${balPct >= 0 ? '↑' : '↓'} ${Math.abs(balPct)}%` : null, balPct == null ? 'flat' : balPct >= 0 ? 'good' : 'bad', balTrend, 'var(--accent)'),
       kpi('down', 't-inc', 'Income', money(R.cur.inc), dI, tI, months.map(t => t.inc), 'var(--inc)'),
@@ -1084,15 +1109,88 @@
     // recent transactions
     const recent = data.txs.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 5);
     const recentEl = el('section', { class: 'panel home-card hc-recent' }, el('div', { class: 'panel-head' }, el('h2', { class: 'hc-title' }, ico('list'), 'Recent transactions'), el('button', { class: 'linkbtn', text: 'View all →', onclick: () => { ui.sub.trans = 'daily'; setTab('trans'); } })),
-      recent.length ? el('div', { class: 'hr-list' }, recent.map(x => { const c = catOf(x), sb = subOf(x), sign = x.type === 'income' ? '+' : x.type === 'expense' ? '−' : '';
-        const cls = x.type === 'income' ? 'inc' : x.type === 'expense' ? 'exp' : 'xfer', color = x.type === 'transfer' ? 'var(--xfer)' : c ? `var(${c.color})` : 'var(--muted)';
+      recent.length ? el('div', { class: 'hr-list' }, recent.map(x => { const c = catOf(x), sb = subOf(x), sign = x.type === 'income' ? '+' : x.type === 'transfer' ? '' : '−';
+        const cls = TYPE_CLS[x.type] || 'xfer', color = x.type === 'transfer' ? 'var(--xfer)' : c ? `var(${c.color})` : 'var(--muted)';
         return el('button', { type: 'button', class: 'hr', onclick: () => openTxSheet(x) }, el('span', { class: 'avatar', style: `--c:${color}`, text: x.type === 'transfer' ? '⇄' : ((c ? c.name : '?').trim()[0] || '?').toUpperCase() }),
           el('span', { class: 'hr-main' }, el('b', { text: x.note || (sb ? sb.name : c ? c.name : 'Transfer') }), el('span', { text: [c && c.name, sb && sb.name].filter(Boolean).join(' · ') || (x.type === 'transfer' ? 'Transfer' : 'Uncategorised') })),
           el('span', { class: 'hr-right' }, el('b', { class: `num ${cls}`, text: `${sign}${money(x.amountCents)}` }), el('span', { text: niceDate(x.date) }))); }))
         : el('div', { class: 'empty-state', text: 'Nothing recorded yet.' }));
     const add = el('button', { type: 'button', class: 'btn primary home-add', onclick: () => openTxSheet(null) }, el('span', { class: 'plus', text: '+' }), 'Add transaction');
     loadPdfLib().catch(() => {});
-    return el('div', { class: 'stack home-grid' }, hero, kpis, add, cash, breakdown, insights, goals, recentEl);
+    return el('div', { class: 'stack home-grid' }, hero, kpis, add, setAsideCard(), cash, breakdown, insights, goals, recentEl);
+  }
+
+  /* ---------- category manager ---------- */
+  // One editor for every kind of category: name, colour, monthly limit (expenses), subcategories, delete.
+  function openCatEditor(type, c, after) {
+    const isExp = type === 'expense', list = catsOf(type);
+    const name = el('input', { id: 'ceName', maxlength: 40, required: true, placeholder: 'Category name' }); name.value = c ? c.name : '';
+    let color = c ? c.color : SW[list.length % SW.length];
+    const sw = el('div', { class: 'ce-colours', role: 'group', 'aria-label': 'Colour' }, SW.map(k => {
+      const b = el('button', { type: 'button', class: 'ce-col', style: `--c:var(${k})`, 'aria-pressed': String(k === color), 'aria-label': `Colour ${k.slice(3)}` });
+      b.onclick = () => { color = k; sw.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); };
+      return b;
+    }));
+    const lim = isExp ? el('input', { id: 'ceLimit', class: 'num', inputmode: 'decimal', placeholder: 'No limit' }) : null;
+    if (lim && c && c.limitCents != null) lim.value = (c.limitCents / 100).toFixed(2);
+    const subs = subsEditor(c && c.subs);
+    const used = c ? data.txs.filter(t => t.type === type && t.categoryId === c.id).length : 0;
+    $('genTitle').textContent = c ? `Edit ${c.name}` : `New ${typeLabel(type).toLowerCase()} category`;
+    $('genBody').replaceChildren(...[
+      el('div', { class: 'field' }, el('label', { class: 'label', for: 'ceName', text: 'Name' }), name),
+      el('div', { class: 'field' }, el('span', { class: 'label', text: 'Colour' }), sw),
+      lim ? el('div', { class: 'field' }, el('label', { class: 'label', for: 'ceLimit', text: 'Monthly limit (optional)' }), lim) : null,
+      subs.node,
+      c ? el('p', { class: 'hint', text: used ? `${used} entr${used === 1 ? 'y uses' : 'ies use'} this category. Renaming updates them all.` : 'No entries use this category yet.' }) : null].filter(Boolean));
+    const done = () => { closeForm(); render(); if (after) after(); };
+    const acts = $('genActs'); acts.replaceChildren();
+    if (c) acts.append(armDelete(el('button', { type: 'button', class: 'btn danger', text: 'Delete' }), () => {
+      list.splice(list.indexOf(c), 1); save(); toast(`${c.name} deleted.${used ? ` Its ${used} entr${used === 1 ? 'y is' : 'ies are'} kept as Uncategorised.` : ''}`); done();
+    }));
+    acts.append(el('span', { class: 'spacer' }), el('button', { type: 'submit', class: 'btn primary', text: c ? 'Save' : 'Add category' }));
+    formCfg = { fields: [], onSubmit: () => {
+      const n = name.value.trim(); if (!n) return false;
+      if (list.some(x => x !== c && x.name.toLowerCase() === n.toLowerCase())) { toast(`You already have a ${typeLabel(type).toLowerCase()} category called ${n}.`, 'warn'); return false; }
+      let lc = null;
+      if (lim && lim.value.trim()) { lc = parseAmount(lim.value); if (lc == null) { toast('Enter the limit as a number, like 250.', 'warn'); return false; } }
+      const fields = { name: n, color, subs: subs.collect() };
+      if (isExp) Object.assign(fields, { limitCents: lc, limitSince: lc == null ? null : c && c.limitCents != null && c.limitSince ? c.limitSince : monthOf(todayISO()) });
+      if (c) Object.assign(c, fields); else list.push({ id: uid(), ...fields });
+      save(); toast(c ? `${n} saved.` : `${n} added.`); buzz();
+      setTimeout(() => { render(); if (after) after(); }, 0);
+      return true;
+    } };
+    $('formSheet').hidden = false;
+    setTimeout(() => name.focus(), 60);
+  }
+  function categoriesPanel() {
+    const type = ui.catType || 'expense', list = catsOf(type);
+    const move = (i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; save(); render(); };
+    const rows = el('div', { class: 'cm-list' }, list.length ? list.map((c, i) => {
+      const meta = [(c.subs || []).length ? `${c.subs.length} subcategor${c.subs.length === 1 ? 'y' : 'ies'}` : 'No subcategories', type === 'expense' ? (c.limitCents != null ? `limit ${money(c.limitCents)}` : 'no limit') : null].filter(Boolean).join(' · ');
+      return el('div', { class: 'cm-row' },
+        el('button', { type: 'button', class: 'cm-main', onclick: () => openCatEditor(type, c), 'aria-label': `Edit ${c.name}` },
+          el('span', { class: 'avatar', style: `--c:var(${c.color})`, text: (c.name.trim()[0] || '?').toUpperCase() }),
+          el('span', { class: 'cm-txt' }, el('b', { text: c.name }), el('span', { text: meta })), el('span', { class: 'cm-edit', text: 'Edit' })),
+        el('div', { class: 'cm-move' },
+          el('button', { type: 'button', class: 'icon-btn', text: '↑', 'aria-label': `Move ${c.name} up`, disabled: i === 0 || null, onclick: () => move(i, -1) }),
+          el('button', { type: 'button', class: 'icon-btn', text: '↓', 'aria-label': `Move ${c.name} down`, disabled: i === list.length - 1 || null, onclick: () => move(i, 1) })));
+    }) : el('div', { class: 'empty-state', text: `No ${typeLabel(type).toLowerCase()} categories yet.` }));
+    return el('div', { class: 'panel', id: 'catPanel' }, el('div', { class: 'panel-head' }, el('h2', { text: 'Categories' }), el('button', { class: 'linkbtn', type: 'button', text: '+ New', onclick: () => openCatEditor(type, null) })),
+      el('p', { class: 'hint', text: 'Tap a category to rename it or change its colour, limit or subcategories. Arrows change the order in the picker.' }),
+      el('div', { class: 'seg scroll' }, CAT_TYPES.map(([k, l]) => el('button', { type: 'button', 'aria-pressed': String(k === type), text: l, onclick: () => { ui.catType = k; render(); } }))),
+      rows);
+  }
+  // Home card: what went to savings, investments and insurance this month and in total.
+  function setAsideCard() {
+    const m = monthOf(todayISO()), cur = totals(monthTxs(m)), all = totals(data.txs);
+    const row = (type, label, now, total) => el('button', { type: 'button', class: 'sa-row', onclick: () => { ui.statsType = type; ui.sub.stats = 'categories'; setTab('stats'); } },
+      el('i', { class: `sa-dot ${TYPE_CLS[type]}` }), el('span', { class: 'sa-name', text: label }),
+      el('span', { class: 'sa-vals' }, el('b', { class: `num ${TYPE_CLS[type]}`, text: money(now) }), el('span', { text: `${money(total)} in total` })));
+    return el('section', { class: 'panel home-card hc-aside' }, el('div', { class: 'panel-head' }, el('h2', { class: 'hc-title' }, ico('piggy'), 'Set aside this month'),
+      el('button', { class: 'linkbtn', type: 'button', text: '+ Add', onclick: () => { openTxSheet(null); setType('savings'); } })),
+      el('div', { class: 'sa-list' }, row('savings', 'Savings', cur.sav, all.sav), row('investment', 'Investments', cur.inv, all.inv), row('insurance', 'Insurance', cur.ins, all.ins)),
+      el('p', { class: 'hint', text: cur.out ? `${money(cur.out)} of this month's income went to your future instead of spending.` : 'Money you put into savings, investments or insurance comes out of your income and shows here.' }));
   }
 
   /* ---------- Budget ---------- */
@@ -1112,7 +1210,8 @@
     const list = el('div', {});
     data.categories.forEach(c => list.append(ui.editBudget === c.id ? budgetEditor(c) : budgetRow(c, mt)));
     if (ui.editBudget === 'new') list.append(budgetEditor(null));
-    const exp = el('div', { class: 'panel' }, el('div', { class: 'panel-head' }, el('h2', { text: 'Expense categories' }), el('button', { class: 'linkbtn', text: '+ New', onclick: () => { ui.editBudget = 'new'; render(); focusFirst(); } })), list);
+    const exp = el('div', { class: 'panel' }, el('div', { class: 'panel-head' }, el('h2', { text: 'Expense categories' }), el('button', { class: 'linkbtn', text: '+ New', onclick: () => { ui.editBudget = 'new'; render(); focusFirst(); } })), list,
+      el('div', {}, el('button', { class: 'linkbtn', type: 'button', text: 'Manage all categories, colours and order →', onclick: () => { ui.catType = 'expense'; setTab('more'); setTimeout(() => { const pnl = $('catPanel'); if (pnl) pnl.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); } })));
     const chips = el('div', { class: 'chips' });
     data.incomeCategories.forEach(c => chips.append(ui.editIncome === c.id ? incomeEditor(c) : el('button', { class: 'chip', type: 'button', onclick: () => { ui.editIncome = c.id; render(); focusFirst(); } }, el('span', { class: 'swatch', style: `background:var(${c.color})` }), c.name)));
     if (ui.editIncome === 'new') chips.append(incomeEditor(null));
@@ -1269,6 +1368,7 @@
       el('p', { class: 'hint', text: 'New versions install by themselves when you open Ledger with internet. Your data is never touched by an update.' }),
       el('div', { class: 'acts', style: 'justify-content:flex-start' }, el('button', { class: 'btn small', type: 'button', text: 'Check for updates now', onclick: () => checkForUpdate(true) }),
         el('button', { class: 'btn small', type: 'button', text: "What's new", onclick: whatsNew }))));
+    box.append(categoriesPanel());
     const th = getTheme();
     box.append(el('div', { class: 'panel' }, el('h2', { text: 'Appearance' }),
       el('div', { class: 'seg', role: 'group', 'aria-label': 'Theme' }, [['system', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) =>
@@ -1384,10 +1484,10 @@
     if (!data.recurring.length) { panel.append(el('p', { class: 'hint', text: 'Rent, salary, subscriptions. When adding a transaction, set "Repeat" and Ledger adds it for you on each due date.' })); return panel; }
     const rows = el('div', { class: 'row-list' });
     data.recurring.slice().sort((a, b) => a.next.localeCompare(b.next)).forEach(r => {
-      const c = r.type === 'income' ? incCat(r.categoryId) : expCat(r.categoryId);
+      const c = findCatIn(r.type, r.categoryId);
       rows.append(el('div', { class: 'row-item' },
         el('span', { class: 'grow' }, r.note || (r.type === 'transfer' ? 'Transfer' : c ? c.name : 'Entry'), el('div', { class: 'sub', text: `${FREQS[r.freq]} · ${r.paused ? 'Paused' : `next ${niceDate(r.next)}`}` })),
-        el('span', { class: `num ${r.type === 'income' ? 'inc' : r.type === 'expense' ? 'exp' : 'xfer'}`, text: money(r.amountCents) }),
+        el('span', { class: `num ${TYPE_CLS[r.type] || 'xfer'}`, text: money(r.amountCents) }),
         el('button', { class: 'icon-btn', text: 'Edit', onclick: () => recurringForm(r) })));
     });
     panel.append(rows);
@@ -1422,7 +1522,7 @@
     if (items.some(i => i[0] === prev)) sel.value = prev;
   }
   function fillSubs(keep) {
-    const c = sheet.type === 'income' ? incCat($('tCat').value) : expCat($('tCat').value);
+    const c = findCatIn(sheet.type, $('tCat').value);
     const subs = sheet.type === 'transfer' || !c ? [] : c.subs || [];
     $('fSub').hidden = !subs.length;
     fillSelect($('tSub'), [['', 'None']].concat(subs.map(x => [x.id, x.name])), keep);
@@ -1432,8 +1532,10 @@
     sheet.type = t;
     $('typeSeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === t)));
     $('fCat').hidden = t === 'transfer'; $('fPick').hidden = t === 'transfer'; $('fReceipt').hidden = t !== 'expense'; $('fTo').hidden = t !== 'transfer';
+    $('fGoal').hidden = !(t === 'savings' && data.goals.length);
+    fillSelect($('tGoal'), [['', "Don't add to a goal"]].concat(data.goals.map(g => [g.id, `${g.name} (${money(goalSaved(g))} of ${money(g.targetCents)})`])));
     $('tAccLabel').textContent = t === 'transfer' ? 'From account' : 'Account';
-    const cats = (t === 'income' ? data.incomeCategories : data.categories).map(c => [c.id, c.name]);
+    const cats = catsOf(t).map(c => [c.id, c.name]);
     fillSelect($('tCat'), cats.length ? cats : [['', 'No categories yet']]);
     fillSubs();
     const accs = data.accounts.map(a => [a.id, a.name]);
@@ -1455,7 +1557,7 @@
     $('tAmount').value = tx ? (tx.amountCents / 100).toFixed(2) : '';
     $('tNote').value = tx ? tx.note || '' : '';
     $('tRepeat').value = '';
-    if (tx) { if (tx.categoryId) $('tCat').value = tx.categoryId; fillSubs(tx.subId || ''); $('tAcc').value = tx.accountId || ''; if (tx.toAccountId) $('tTo').value = tx.toAccountId; }
+    if (tx) { if (tx.categoryId) $('tCat').value = tx.categoryId; fillSubs(tx.subId || ''); $('tGoal').value = tx.goalId || ''; $('tAcc').value = tx.accountId || ''; if (tx.toAccountId) $('tTo').value = tx.toAccountId; }
     else { const la = lsGet('ledger-last-acc'); if (la && accOf(la)) $('tAcc').value = la; }
     rcLoadFor(tx || null);
     $('sheet').hidden = false; sheetHint();
@@ -1470,6 +1572,12 @@
   function sheetHint() {
     const h = $('tHint'); h.className = 'hint'; h.textContent = ''; pickLabel();
     if (sheet.editing && sheet.editing.recurringId) h.textContent = 'Part of a repeating entry. Changes apply to this one only; manage the schedule under More.';
+    if (SET_ASIDE.includes(sheet.type)) {
+      const m = monthOf($('tDate').value || todayISO()), left = moneyLeftIn(m, sheet.editing && sheet.editing.id) - (parseAmount($('tAmount').value) || 0);
+      h.className = left < 0 ? 'hint over' : 'hint';
+      h.textContent = left < 0 ? `This is ${money(-left)} more than you have left in ${monthName(m)}.` : `Comes out of your income: ${money(left)} left in ${monthName(m)} after this.`;
+      return;
+    }
     if (sheet.type !== 'expense') return;
     const c = expCat($('tCat').value), m = monthOf($('tDate').value || todayISO()), lim = limitFor(c, m); if (lim == null) return;
     const before = spentIn(monthTxs(m), c.id, sheet.editing && sheet.editing.id), after = before + (parseAmount($('tAmount').value) || 0);
@@ -1477,7 +1585,17 @@
     else { h.className = after >= lim * WARN_AT ? 'hint warn' : 'hint'; h.textContent = `${money(lim - after)} left in ${c.name} for ${monthName(m)} after this.`; }
   }
   ['tAmount', 'tCat', 'tDate'].forEach(id => $(id).addEventListener('input', sheetHint));
+  // What is left to use in month m, leaving out one entry being edited.
+  const moneyLeftIn = (m, skipId) => carryIn(m) + totals(monthTxs(m).filter(t => t.id !== skipId)).tot;
 
+  // A savings entry can feed a goal: its deposit is kept in step with the entry.
+  function unlinkGoals(txId) { data.goals.forEach(g => { g.contribs = (g.contribs || []).filter(c => c.txId !== txId); }); }
+  function syncGoalFor(tx) {
+    unlinkGoals(tx.id);
+    const g = tx.goalId && data.goals.find(x => x.id === tx.goalId); if (!g) return null;
+    const before = goalSaved(g); g.contribs.push({ id: uid(), date: tx.date, amountCents: tx.amountCents, txId: tx.id });
+    return before < g.targetCents && goalSaved(g) >= g.targetCents ? g.name : null;
+  }
   async function submitSheet(more) {
     const type = sheet.type, amountCents = parseAmount($('tAmount').value);
     if (amountCents == null) { toast('Enter an amount greater than zero, like 12.50.', 'warn'); $('tAmount').focus(); return; }
@@ -1497,24 +1615,31 @@
         facts: [['Already spent', money(before)], ['This expense', money(amountCents)], ['Limit this month', money(lim)], ['Over by', money(after - lim), true]] });
       if (!ok) { toast('Not saved. Change the amount or category, or close the form.'); return; }
     }
+    if (SET_ASIDE.includes(type)) {
+      const left = moneyLeftIn(month, tx.id) - amountCents;
+      if (left < 0 && !(await ask({ title: `More than you have left`, body: `${monthName(month)} has ${money(left + amountCents)} left after spending and what you have already set aside. Setting aside ${money(amountCents)} goes ${money(-left)} below zero.`, ok: 'Save anyway', cancel: 'Change it' }))) return;
+    }
+    tx.goalId = type === 'savings' && !$('fGoal').hidden ? $('tGoal').value || null : null;
     if (type === 'expense' && rcState.blob) {
       const rid = (ed && ed.receiptId) || uid();
       try { await receipts.put(rid, rcState.blob); tx.receiptId = rid; } catch { toast("The photo couldn't be stored on this phone. The expense was saved without it.", 'warn'); }
     } else if (tx.receiptId && (rcState.removed || type !== 'expense')) { receipts.del(tx.receiptId).catch(() => {}); tx.receiptId = null; }
     if (freq) {
-      const r = { id: uid(), type, amountCents, categoryId, subId, accountId, toAccountId, note: tx.note, freq, anchorDay: +date.slice(8), next: nextDate(date, freq, +date.slice(8)), paused: false };
+      const r = { id: uid(), type, amountCents, categoryId, subId, accountId, toAccountId, goalId: tx.goalId, note: tx.note, freq, anchorDay: +date.slice(8), next: nextDate(date, freq, +date.slice(8)), paused: false };
       data.recurring.push(r); tx.recurringId = r.id;
     }
     const i = data.txs.findIndex(t => t.id === tx.id);
     if (i >= 0) data.txs[i] = tx; else data.txs.push(tx);
+    const reached = syncGoalFor(tx);
     save(); buzz(); burst(type);
+    if (reached) { confetti(); toast(`You reached ${reached}. Nice work.`); }
     lsSet('ledger-last-type', type); if (accountId) lsSet('ledger-last-acc', accountId);
     const caught = freq ? runRecurring(true) : 0;
     if (lim != null && after > lim) toast(`Saved. ${c.name} is now ${money(after - lim)} over budget.`, 'over');
     else if (lim != null && after >= lim * WARN_AT && before < lim * WARN_AT) toast(`Heads up: ${c.name} is at ${Math.round(after / lim * 100)}% of its budget.`, 'warn');
     else {
       const where = month !== ui.month ? ` to ${monthName(month)}` : '';
-      toast(ed ? `Transaction updated${where}.` : freq ? `Saved${where}. Repeats ${FREQS[freq].toLowerCase()}${caught ? `; ${caught} past ${caught === 1 ? 'entry' : 'entries'} filled in` : ''}.` : `Saved ${money(amountCents)} ${type}${where}.`);
+      toast(ed ? `Transaction updated${where}.` : freq ? `Saved${where}. Repeats ${FREQS[freq].toLowerCase()}${caught ? `; ${caught} past ${caught === 1 ? 'entry' : 'entries'} filled in` : ''}.` : `Saved ${money(amountCents)} ${typeLabel(type).toLowerCase()}${tx.goalId ? ` to ${(data.goals.find(g => g.id === tx.goalId) || {}).name}` : ''}${where}.`);
     }
     if (more) { $('tAmount').value = ''; $('tNote').value = ''; $('tRepeat').value = ''; rcReset(); calc.expr = ''; calcSync(); calcQuick(); $('tAmount').focus(); sheetHint(); }
     else closeSheet();
@@ -1522,7 +1647,7 @@
   }
   $('sheetForm').addEventListener('submit', e => { e.preventDefault(); submitSheet(false); });
   $('tMore').onclick = () => submitSheet(true);
-  armDelete($('tDelete'), () => { const id = sheet.editing.id; if (sheet.editing.receiptId) receipts.del(sheet.editing.receiptId).catch(() => {}); data.txs = data.txs.filter(t => t.id !== id); save(); closeSheet(); render(); toast('Transaction deleted.'); });
+  armDelete($('tDelete'), () => { const id = sheet.editing.id; unlinkGoals(id); if (sheet.editing.receiptId) receipts.del(sheet.editing.receiptId).catch(() => {}); data.txs = data.txs.filter(t => t.id !== id); save(); closeSheet(); render(); toast('Transaction deleted.'); });
 
   /* ================= receipt photos ================= */
   // Photos live in IndexedDB (far more room than localStorage), keyed by the receiptId on the transaction.
@@ -1762,8 +1887,8 @@
   // Replaces the plain dropdown: tiles for each category, a second step for subcategories,
   // and forms to add a category or subcategory on the spot. It drives the hidden #tCat/#tSub selects.
   const pick = { step: 'cat', catId: null, adding: false };
-  const catList = () => sheet.type === 'income' ? data.incomeCategories : data.categories;
-  const findCat = id => (sheet.type === 'income' ? incCat : expCat)(id);
+  const catList = () => catsOf(sheet.type);
+  const findCat = id => findCatIn(sheet.type, id);
   const sheetMonth = () => monthOf($('tDate').value || todayISO());
   const initial = name => (name.trim()[0] || '?').toUpperCase();
   function leftText(c) {
@@ -1781,23 +1906,30 @@
     $('pickSub').classList.toggle('over', !!c && leftText(c).endsWith('over'));
   }
   function choose(catId, subId) { $('tCat').value = catId; fillSubs(subId || ''); sheetHint(); }
-  function openPicker() { pick.step = 'cat'; pick.adding = false; $('picker').hidden = false; drawPicker(); }
+  function openPicker() { pick.step = 'cat'; pick.adding = false; pick.editing = false; $('picker').hidden = false; drawPicker(); }
+  function editFromPicker(c) {
+    const type = sheet.type, keep = $('tCat').value, keepSub = $('tSub').value;
+    closePicker();
+    openCatEditor(type, c, () => { setType(type); if (findCatIn(type, keep)) { $('tCat').value = keep; fillSubs(keepSub); } openPicker(); pick.editing = true; drawPicker(); });
+  }
   function closePicker() { $('picker').hidden = true; pick.adding = false; }
   function drawPicker() {
     const body = $('pickBody'), isInc = sheet.type === 'income'; body.replaceChildren();
     $('pickBack').hidden = pick.step !== 'sub';
     if (pick.step === 'cat') {
-      $('pickTitle').textContent = isInc ? 'Income category' : 'Expense category';
+      $('pickTitle').textContent = pick.editing ? 'Tap a category to edit it' : `${typeLabel(sheet.type)} category`;
+      $('pickEdit').textContent = pick.editing ? 'Done' : 'Edit';
       const grid = el('div', { class: 'pick-grid' });
       catList().forEach((c, i) => {
         const lt = leftText(c), subsN = (c.subs || []).length;
-        grid.append(el('button', { type: 'button', class: `tile${$('tCat').value === c.id ? ' on' : ''}`, style: `--c:var(${c.color});--i:${Math.min(i, 14)}`, 'aria-label': `${c.name}${lt ? `, ${lt}` : ''}`, onclick: () => {
+        grid.append(el('button', { type: 'button', class: `tile${$('tCat').value === c.id && !pick.editing ? ' on' : ''}${pick.editing ? ' editing' : ''}`, style: `--c:var(${c.color});--i:${Math.min(i, 14)}`, 'aria-label': pick.editing ? `Edit ${c.name}` : `${c.name}${lt ? `, ${lt}` : ''}`, onclick: () => {
+          if (pick.editing) { editFromPicker(c); return; }
           choose(c.id, '');
           if (subsN) { pick.step = 'sub'; pick.catId = c.id; pick.adding = false; drawPicker(); } else { closePicker(); buzz(); }
         } }, el('span', { class: 'avatar', text: initial(c.name) }), el('span', { class: 'tile-name', text: c.name }),
           lt ? el('span', { class: `tile-meta${lt.endsWith('over') ? ' over' : ''}`, text: lt }) : subsN ? el('span', { class: 'tile-meta', text: `${subsN} sub${subsN === 1 ? '' : 's'}` }) : null));
       });
-      grid.append(el('button', { type: 'button', class: `tile add${pick.adding ? ' on' : ''}`, style: `--i:${Math.min(catList().length, 14)}`, onclick: () => { pick.adding = !pick.adding; drawPicker(); } },
+      if (!pick.editing) grid.append(el('button', { type: 'button', class: `tile add${pick.adding ? ' on' : ''}`, style: `--i:${Math.min(catList().length, 14)}`, onclick: () => { pick.adding = !pick.adding; drawPicker(); } },
         el('span', { class: 'avatar', text: '+' }), el('span', { class: 'tile-name', text: 'New category' })));
       if (pick.adding) body.append(newCatForm());
       body.append(grid);
@@ -1813,7 +1945,7 @@
     }
   }
   function newCatForm() {
-    const isInc = sheet.type === 'income';
+    const isInc = sheet.type !== 'expense';
     const name = el('input', { id: 'ncName', maxlength: 40, required: true, placeholder: isInc ? 'e.g. Freelance' : 'e.g. Hair & beauty', autocomplete: 'off' });
     const lim = isInc ? null : el('input', { id: 'ncLimit', class: 'num', inputmode: 'decimal', placeholder: 'No limit' });
     setTimeout(() => name.focus(), 60);
@@ -1826,7 +1958,7 @@
       if (!isInc) Object.assign(c, { limitCents: lc, limitSince: lc == null ? null : sheetMonth() });
       list.push(c); save();
       setType(sheet.type); choose(c.id, ''); closePicker(); buzz();
-      toast(`${n} saved as a new ${isInc ? 'income' : 'expense'} category.`);
+      toast(`${n} saved as a new ${typeLabel(sheet.type).toLowerCase()} category.`);
     } },
       el('div', { class: 'field' }, el('label', { class: 'label', for: 'ncName', text: 'New category name' }), name),
       lim ? el('div', { class: 'field' }, el('label', { class: 'label', for: 'ncLimit', text: 'Monthly limit (optional)' }), lim) : null,
@@ -1849,6 +1981,7 @@
   }
   $('pickBtn').onclick = openPicker;
   $('pickClose').onclick = closePicker;
+  $('pickEdit').onclick = () => { pick.editing = !pick.editing; pick.adding = false; pick.step = 'cat'; drawPicker(); };
   $('pickBack').onclick = () => { pick.step = 'cat'; pick.adding = false; drawPicker(); };
   $('picker').addEventListener('click', e => { if (e.target === $('picker')) closePicker(); });
   $('tDate').addEventListener('change', pickLabel);
@@ -1985,8 +2118,8 @@
     body.forEach(r => {
       const date = (r[iDate] || '').trim(); const amt = parseAmount(r[iAmt]);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || amt == null) return;
-      let type = (iType >= 0 ? r[iType] : 'expense').trim().toLowerCase(); if (!['income', 'expense', 'transfer'].includes(type)) type = 'expense';
-      const list = type === 'income' ? data.incomeCategories : data.categories;
+      let type = (iType >= 0 ? r[iType] : 'expense').trim().toLowerCase(); if (!TYPES.some(x => x[0] === type)) type = 'expense';
+      const list = catsOf(type);
       const catName = iCat >= 0 ? r[iCat].trim() : '';
       const cat = type === 'transfer' || !catName || catName === 'Uncategorised' ? null : findOrMake(list, catName, nm => ({ id: uid(), name: nm, limitCents: null, color: SW[list.length % SW.length], subs: [] }));
       const subName = iSub >= 0 ? (r[iSub] || '').trim() : '';
@@ -2334,6 +2467,8 @@
     openInfo(`What's new in v${APP_VERSION}`, [
       el('p', { class: 'hint', text: 'All your transactions, budgets, goals and settings carried over.' }),
       el('ul', { class: 'steps' },
+        li('New entry types: Savings, Investment and Insurance. They come out of your income and show as "set aside", not as spending. A savings entry can go straight into a savings goal.'),
+        li('Edit any category: More → Categories lets you rename, recolour, set limits, add subcategories, reorder or delete. In the category picker, tap Edit.'),
         li('Home looks tidier: compact figure tiles, amounts in the regular bold font, and a slimmer tab bar.'),
         li('New Home dashboard: greeting, money left with its trend, income, spending and savings rate, a cash-flow chart (1M to 1Y), spending breakdown, insights, goals and recent entries.'),
         li('A bell on Home gathers alerts: budgets near or over their limit, goals due soon and backups.'),
