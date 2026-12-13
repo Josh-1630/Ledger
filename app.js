@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const WARN_AT = 0.8;
   const KEY = 'spending-ledger-app-v1';
-  const APP_VERSION = '16';
+  const APP_VERSION = '17';
   const SNAP_KEY = 'spending-ledger-safety-copy';
   const SW = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6', '--c7', '--c8'];
   const GROUPS = ['Cash', 'Bank account', 'Mobile money', 'Card', 'Savings', 'Loan', 'Other'];
@@ -54,6 +54,9 @@
 
   /* ================= data ================= */
   const mkCats = (list, offset = 0) => list.map(([name, subs], i) => ({ id: uid(), name, limitCents: null, color: SW[(i + offset) % SW.length], subs: subs.map(n => ({ id: uid(), name: n })) }));
+  // Life areas for the Plan tab. Users can rename, recolour, reorder, add or delete them under More.
+  const AREA_DEF = [['Faith & spirit', '🙏'], ['Health & fitness', '💪'], ['Career & work', '💼'], ['Finance', '💰'], ['Learning & skills', '📚'], ['Family & relationships', '❤️'], ['Personal growth', '🌱'], ['Fun & rest', '🎉'], ['Giving & community', '🤝'], ['Home & environment', '🏡']];
+  const freshPlan = () => ({ areas: AREA_DEF.map(([name, icon], i) => ({ id: uid(), name, icon, color: SW[i % SW.length] })), goals: [], tasks: [], reviews: [], themes: {}, started: false });
   function fresh() {
     return {
       v: 1, currency: 'USD', onboarded: false, lastBackup: null,
@@ -68,6 +71,9 @@
     for (const k of ['categories', 'incomeCategories', 'savingsCategories', 'investCategories', 'insureCategories', 'accounts', 'txs', 'recurring', 'goals']) if (!Array.isArray(d[k])) d[k] = f[k];
     d.currency = d.currency || 'USD';
     d.txs.forEach(t => { t.type = t.type || 'expense'; t.month = t.month || monthOf(t.date); });
+    if (!d.plan || typeof d.plan !== 'object' || Array.isArray(d.plan)) d.plan = freshPlan();
+    for (const k of ['areas', 'goals', 'tasks', 'reviews']) if (!Array.isArray(d.plan[k])) d.plan[k] = k === 'areas' ? freshPlan().areas : [];
+    if (!d.plan.themes || typeof d.plan.themes !== 'object') d.plan.themes = {};
     if (d.carryOver === undefined) d.carryOver = true;
     if (d.rollover === undefined) d.rollover = true;
     // Limits set before rollover existed count from last month, so last month's unspent budget carries in.
@@ -96,7 +102,7 @@
   }
 
   /* ================= derived ================= */
-  const ui = { tab: 'home', cashRange: '6M', sub: { trans: 'daily', stats: 'categories' }, month: monthOf(todayISO()), query: '', statsType: 'expense', statsCat: null, calDay: null, editBudget: null, editIncome: null, editAccount: null };
+  const ui = { tab: 'home', cashRange: '6M', sub: { trans: 'daily', stats: 'categories', plan: 'today' }, plan: { level: ['year', 'quarter', 'month', 'week'].includes(lsGet('ledger-plan-level')) ? lsGet('ledger-plan-level') : 'year', keys: {}, area: 'all', week: null }, month: monthOf(todayISO()), query: '', statsType: 'expense', statsCat: null, calDay: null, editBudget: null, editIncome: null, editAccount: null };
   const money = c => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: data.currency }).format(c / 100); } catch { return (c / 100).toFixed(2); } };
   const compact = c => { try { return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(c / 100); } catch { return String(Math.round(c / 100)); } };
   const parseAmount = (s, allowNeg) => { const v = parseFloat(String(s).replace(/[^0-9.\-]/g, '')); if (!isFinite(v)) return null; if (!allowNeg && v <= 0) return null; return Math.round(v * 100); };
@@ -197,8 +203,8 @@
   }
 
   /* ================= render ================= */
-  const TITLES = { home: 'Ledger', trans: 'Transactions', stats: 'Stats', budget: 'Budget', goals: 'Goals', more: 'More' };
-  const SUBS = { trans: [['daily', 'Daily'], ['calendar', 'Calendar'], ['monthly', 'Monthly']], stats: [['categories', 'Categories'], ['insights', 'Insights'], ['report', 'Report']] };
+  const TITLES = { home: 'Ledger', trans: 'Transactions', stats: 'Stats', budget: 'Budget', plan: 'Plan', more: 'More' };
+  const SUBS = { trans: [['daily', 'Daily'], ['calendar', 'Calendar'], ['monthly', 'Monthly']], stats: [['categories', 'Categories'], ['insights', 'Insights'], ['report', 'Report']], plan: [['today', 'Today'], ['goals', 'Goals'], ['habits', 'Habits'], ['review', 'Review'], ['savings', 'Savings']] };
   const editingInline = () => ui.editBudget || ui.editIncome || ui.editAccount;
 
   function render() {
@@ -218,12 +224,13 @@
     $('pInc').dataset.cents = t.inc; $('pExp').dataset.cents = t.exp; $('pTot').dataset.cents = t.tot; $('pOut').dataset.cents = t.out; $('pOutBox').hidden = !t.out;
     countUp($('period'));
     renderHero(heroOn);
-    $('fab').hidden = ui.tab === 'more' || ui.tab === 'home';
+    $('fab').hidden = ui.tab === 'more' || ui.tab === 'home' || (ui.tab === 'plan' && sub === 'review');
+    $('fab').setAttribute('aria-label', ui.tab !== 'plan' ? 'Add a transaction' : sub === 'savings' ? 'New savings goal' : sub === 'habits' ? 'New habit' : 'New goal');
     $('fab').classList.toggle('pulse', !data.txs.length && data.onboarded);
     renderAlerts(); renderBanner();
     const view = ui.tab === 'trans' ? { daily: viewDaily, calendar: viewCalendar, monthly: viewMonthly }[sub]()
       : ui.tab === 'stats' ? (sub === 'insights' ? viewInsights() : sub === 'report' ? viewReport() : viewStats())
-      : ui.tab === 'budget' ? viewBudget() : ui.tab === 'goals' ? viewGoals() : ui.tab === 'home' ? viewHome() : viewMore();
+      : ui.tab === 'budget' ? viewBudget() : ui.tab === 'plan' ? viewPlan() : ui.tab === 'home' ? viewHome() : viewMore();
     const main = $('main'); main.replaceChildren(view); countUp(view);
     const key = `${ui.tab}:${sub || ''}:${ui.month}`;
     if (key !== lastViewKey) {
@@ -978,7 +985,7 @@
     piggy: '<path d="M5 11a6 5 0 0 1 11-2h2l1 2v3l-2 1-1 3h-2l-1-2h-4l-1 2H6l-1-3a4 4 0 0 1 0-4z"/><circle cx="14.5" cy="11" r=".7"/>',
     bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/>',
-    bars: '<path d="M5 20V10M10 20V5M15 20v-7M20 20v-11"/>', donut: '<circle cx="12" cy="12" r="8"/><path d="M12 4v8l6 5"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+    bars: '<path d="M5 20V10M10 20V5M15 20v-7M20 20v-11"/>', donut: '<circle cx="12" cy="12" r="8"/><path d="M12 4v8l6 5"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
   };
   const ico = (k, cls = '') => svgEl(`<svg class="ico-svg ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>`);
   function sparkSvg(vals, color, w = 96, h = 34) {
@@ -1029,8 +1036,8 @@
       else if (lv === 'warn') items.push({ tone: 'warn', text: `${c.name} has used ${Math.round(sp / lim * 100)}% of its budget.`, go: 'budget' }); });
     if (data.cloud && data.cloud.dirty && (!data.cloud.lastAt || Date.now() - data.cloud.lastAt > 864e5)) items.push({ tone: 'info', text: `Google backup is ${agoText(data.cloud.lastAt)} old. Tap to back up now.`, act: backupNow });
     else if (!data.cloud && data.txs.length >= 15 && (!data.lastBackup || Date.now() - data.lastBackup > 30 * 864e5)) items.push({ tone: 'info', text: 'You have no recent backup.', go: 'more' });
-    data.goals.forEach(g => { if (g.deadline && goalSaved(g) < g.targetCents) { const d = Math.ceil((dateObj(g.deadline) - dateObj(todayISO())) / 864e5); if (d >= 0 && d <= 14) items.push({ tone: 'warn', text: `${g.name} is due in ${d} day${d === 1 ? '' : 's'} with ${money(g.targetCents - goalSaved(g))} to go.`, go: 'goals' }); } });
-    return items;
+    data.goals.forEach(g => { if (g.deadline && goalSaved(g) < g.targetCents) { const d = Math.ceil((dateObj(g.deadline) - dateObj(todayISO())) / 864e5); if (d >= 0 && d <= 14) items.push({ tone: 'warn', text: `${g.name} is due in ${d} day${d === 1 ? '' : 's'} with ${money(g.targetCents - goalSaved(g))} to go.`, go: 'plan', sub: 'savings' }); } });
+    return items.concat(planAlerts());
   }
   function bellUI() {
     const n = alertItems().length; $('bellBtn').hidden = ui.tab !== 'home';
@@ -1039,15 +1046,17 @@
   }
   function openAlerts() {
     const items = alertItems();
-    openInfo('Alerts', [items.length ? el('div', { class: 'alert-list' }, items.map(a => el('button', { type: 'button', class: `alert-item ${a.tone}`, onclick: () => { closeForm(); if (a.act) a.act(); else setTab(a.go); } },
-      el('i', { class: 'dot' }), el('span', { text: a.text }), el('span', { class: 'chev', text: '›' })))) : el('div', { class: 'empty-state center' }, el('div', { text: 'All clear. No budgets are near their limit and your backup is up to date.' }))]);
+    openInfo('Alerts', [items.length ? el('div', { class: 'alert-list' }, items.map(a => el('button', { type: 'button', class: `alert-item ${a.tone}`, onclick: () => { closeForm(); if (a.act) a.act(); else { if (a.sub) ui.sub.plan = a.sub; if (a.week) ui.plan.week = a.week; setTab(a.go); } } },
+      el('i', { class: 'dot' }), el('span', { text: a.text }), el('span', { class: 'chev', text: '›' })))) : el('div', { class: 'empty-state center' }, el('div', { text: 'All clear. No budgets are near their limit, your plan is on track and your backup is up to date.' }))]);
   }
   $('bellBtn').onclick = openAlerts;
-  function setTab(t) {
+  function setTab(t, anchor) {
+    if (t === 'goals') { t = 'plan'; ui.sub.plan = 'savings'; }
     ui.tab = t; ui.editBudget = ui.editIncome = ui.editAccount = null;
     if (t !== 'home') ui.month = monthOf(todayISO());
     try { history.replaceState(null, '', '#' + t); } catch {}
     render(); window.scrollTo({ top: 0 });
+    if (anchor) setTimeout(() => { const a = $(anchor); if (a) a.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
   }
   function viewHome() {
     const m = monthOf(todayISO()), R = reportModel(m), mt = monthTxs(m);
@@ -1117,7 +1126,7 @@
         : el('div', { class: 'empty-state', text: 'Nothing recorded yet.' }));
     const add = el('button', { type: 'button', class: 'btn primary home-add', onclick: () => openTxSheet(null) }, el('span', { class: 'plus', text: '+' }), 'Add transaction');
     loadPdfLib().catch(() => {});
-    return el('div', { class: 'stack home-grid' }, hero, kpis, add, setAsideCard(), cash, breakdown, insights, goals, recentEl);
+    return el('div', { class: 'stack home-grid' }, hero, kpis, add, planCard(), setAsideCard(), cash, breakdown, insights, goals, recentEl);
   }
 
   /* ---------- category manager ---------- */
@@ -1354,6 +1363,725 @@
     });
   }
 
+  /* ================= Plan: life goals, habits, weekly tasks and reviews ================= */
+  // Everything lives in data.plan on this device, and goes into the Google/file backups with the rest.
+  // Seasons are keys: Y2027, Q2027-1, M2027-01, W2027-01-04 (the Monday of that week).
+  const P = () => data.plan;
+  const addDays = (iso, n) => { const d = dateObj(iso); d.setDate(d.getDate() + n); return toISO(d); };
+  const mondayOf = iso => addDays(iso, -((dateObj(iso).getDay() + 6) % 7));
+  const daysBetween = (a, b) => Math.round((dateObj(b) - dateObj(a)) / 864e5);
+  const LEVELS = [['year', 'Year'], ['quarter', 'Quarter'], ['month', 'Month'], ['week', 'Week']];
+  const LV = { Y: 'year', Q: 'quarter', M: 'month', W: 'week' };
+  const shortDay = iso => dateObj(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  function seasonKey(level, iso) {
+    const y = iso.slice(0, 4), m = +iso.slice(5, 7);
+    return level === 'year' ? `Y${y}` : level === 'quarter' ? `Q${y}-${Math.ceil(m / 3)}` : level === 'month' ? `M${iso.slice(0, 7)}` : `W${mondayOf(iso)}`;
+  }
+  function seasonRange(k) {
+    const L = k[0], r = k.slice(1);
+    if (L === 'Y') return { start: `${r}-01-01`, end: `${r}-12-31` };
+    if (L === 'Q') { const [y, q] = r.split('-').map(Number), em = `${y}-${pad(q * 3)}`; return { start: `${y}-${pad(q * 3 - 2)}-01`, end: `${em}-${pad(daysIn(em))}` }; }
+    if (L === 'M') return { start: `${r}-01`, end: `${r}-${pad(daysIn(r))}` };
+    return { start: r, end: addDays(r, 6) };
+  }
+  function seasonLabel(k) {
+    const L = k[0], r = k.slice(1);
+    if (L === 'Y') return r;
+    if (L === 'Q') { const [y, q] = r.split('-'); return `Q${q} ${y}`; }
+    if (L === 'M') return monthName(r);
+    return `Week of ${shortDay(r)}`;
+  }
+  function seasonShift(k, n) {
+    const L = k[0];
+    if (L === 'Y') return `Y${+k.slice(1) + n}`;
+    if (L === 'Q') return seasonKey('quarter', `${shiftMonth(seasonRange(k).start.slice(0, 7), 3 * n)}-01`);
+    if (L === 'M') return `M${shiftMonth(k.slice(1), n)}`;
+    return `W${addDays(k.slice(1), 7 * n)}`;
+  }
+  const BREAK = { year: [['quarter', 'quarters'], ['month', 'months']], quarter: [['month', 'months']], month: [['week', 'weeks']], week: [] };
+  function subSeasons(k, level) {
+    const { start, end } = seasonRange(k), out = [];
+    let cur = seasonKey(level, start);
+    if (seasonRange(cur).start < start) cur = seasonShift(cur, 1);
+    while (seasonRange(cur).start <= end && out.length < 60) { out.push(cur); cur = seasonShift(cur, 1); }
+    return out;
+  }
+  const inSeason = (k, iso) => { const r = seasonRange(k); return iso >= r.start && iso <= r.end; };
+  // Pace counts from when a goal was added (or its first tick), so a goal started mid-season is not "behind" on day one.
+  function effStart(g) {
+    const { start } = seasonRange(g.season), first = (g.checks || []).slice().sort()[0];
+    let s = g.createdAt ? toISO(new Date(g.createdAt)) : null; if (first && (!s || first < s)) s = first;
+    return s && s > start ? s : start;
+  }
+  const fracBetween = (from, end, iso) => iso < from ? 0 : iso > end ? 1 : (daysBetween(from, iso) + 1) / (daysBetween(from, end) + 1);
+  function elapsedIn(k, iso = todayISO()) { const { start, end } = seasonRange(k); if (iso < start) return 0; if (iso > end) return 1; return (daysBetween(start, iso) + 1) / (daysBetween(start, end) + 1); }
+
+  /* ---------- goals: progress and pace ---------- */
+  const areaOf = g => P().areas.find(a => a.id === g.areaId);
+  const pgoal = id => P().goals.find(g => g.id === id);
+  const kidsOf = g => P().goals.filter(x => x.parentId === g.id);
+  const fmtNum = n => (Math.round(n * 100) / 100).toLocaleString();
+  const fmtVal = (g, v) => g.money ? money(v) : `${fmtNum(v)}${g.unit ? ` ${v === 1 && /[^s]s$/.test(g.unit) ? g.unit.slice(0, -1) : g.unit}` : ''}`;
+  const areaColor = g => { const a = areaOf(g); return a ? `var(${a.color})` : 'var(--accent)'; };
+  function linkedValue(g) {
+    if (g.link === 'saved') { const { start, end } = seasonRange(g.season); return data.txs.reduce((s, t) => s + ((t.type === 'savings' || t.type === 'investment') && t.date >= start && t.date <= end ? t.amountCents : 0), 0); }
+    if (g.link && g.link.startsWith('goal:')) { const sg = data.goals.find(x => x.id === g.link.slice(5)); return sg ? goalSaved(sg) : 0; }
+    return 0;
+  }
+  function numValue(g, depth = 0) {
+    if (g.link) return linkedValue(g);
+    return (g.log || []).reduce((s, x) => s + x.v, 0) + (depth < 4 ? kidsOf(g).filter(c => c.kind === 'number' && !c.link).reduce((s, c) => s + numValue(c, depth + 1), 0) : 0);
+  }
+  function habitStats(g, asOf = todayISO()) {
+    const { start, end } = seasonRange(g.season), checks = g.checks || [], set = new Set(checks);
+    const weekly = !!(g.habit && g.habit.per === 'week'), per = weekly ? Math.max(1, Math.min(7, +g.habit.times || 1)) : 7;
+    const from = effStart(g), done = checks.filter(d => d >= start && d <= end).length, totalDays = daysBetween(from, end) + 1;
+    const soFar = asOf < from ? 0 : daysBetween(from, asOf < end ? asOf : end) + 1;
+    const full = weekly ? Math.max(1, Math.round(totalDays / 7 * per)) : totalDays, due = weekly ? Math.round(soFar / 7 * per) : soFar;
+    const inWeek = m => checks.filter(d => d >= m && d <= addDays(m, 6)).length;
+    let streak = 0, best = 0;
+    if (!weekly) {
+      let d = set.has(asOf) ? asOf : addDays(asOf, -1);
+      while (set.has(d)) { streak++; d = addDays(d, -1); }
+      let run = 0, prev = null;
+      [...set].sort().forEach(x => { run = prev && addDays(prev, 1) === x ? run + 1 : 1; best = Math.max(best, run); prev = x; });
+    } else {
+      let m = mondayOf(asOf); if (inWeek(m) < per) m = addDays(m, -7);
+      while (inWeek(m) >= per && streak < 600) { streak++; m = addDays(m, -7); }
+      const first = [...set].sort()[0];
+      if (first) { let mm = mondayOf(first), run = 0; const last = mondayOf(asOf); while (mm <= last) { run = inWeek(mm) >= per ? run + 1 : 0; best = Math.max(best, run); mm = addDays(mm, 7); } }
+    }
+    return { done, full, due, streak, best: Math.max(best, streak), weekly, per, thisWeek: inWeek(mondayOf(asOf)), today: set.has(asOf), unit: weekly ? 'week' : 'day' };
+  }
+  function progressOf(g, depth = 0) {
+    if (g.status === 'done') return 1;
+    if (g.kind === 'number') return g.target > 0 ? Math.max(0, Math.min(1, numValue(g) / g.target)) : 0;
+    if (g.kind === 'habit') { const h = habitStats(g); return Math.min(1, h.done / h.full); }
+    const parts = (g.steps || []).map(s => s.done ? 1 : 0).concat(depth < 4 ? kidsOf(g).filter(c => c.status !== 'dropped').map(c => progressOf(c, depth + 1)) : []);
+    return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : 0;
+  }
+  function paceOf(g) {
+    const p = progressOf(g), { start, end } = seasonRange(g.season), t = todayISO();
+    if (g.status === 'dropped') return { k: 'none', label: 'Dropped' };
+    if (p >= 1) return { k: 'done', label: 'Done' };
+    if (t < start) return { k: 'none', label: 'Not started' };
+    if (t > end) return { k: 'over', label: 'Missed' };
+    if (g.kind === 'steps' && !(g.steps || []).length && !kidsOf(g).length) return { k: 'none', label: 'Add steps' };
+    const h = g.kind === 'habit' ? habitStats(g) : null, e = h ? h.due / h.full : fracBetween(effStart(g), end, t);
+    if (p >= e + 0.1) return { k: 'ok', label: 'Ahead' };
+    if (p < e - 0.15 && e > 0.1) return { k: 'warn', label: 'Behind' };
+    return { k: 'ok', label: 'On track' };
+  }
+  const goalsIn = k => P().goals.filter(g => g.season === k && g.status !== 'dropped');
+  const seasonProgress = k => { const l = goalsIn(k); return l.length ? l.reduce((s, g) => s + progressOf(g), 0) / l.length : 0; };
+  const activeNow = (t = todayISO()) => P().goals.filter(g => g.status === 'active' && inSeason(g.season, t));
+  function goalSummary(g) {
+    if (g.kind === 'number') return `${fmtVal(g, numValue(g))} of ${fmtVal(g, g.target)}`;
+    if (g.kind === 'habit') { const h = habitStats(g); return `${h.streak ? `🔥 ${h.streak} ${h.unit}${h.streak === 1 ? '' : 's'} · ` : ''}${h.done} of ${h.full} ${h.weekly ? 'times' : 'days'}`; }
+    const st = g.steps || [], kids = kidsOf(g);
+    return [st.length ? `${st.filter(s => s.done).length} of ${st.length} steps` : null, kids.length ? `${kids.length} part${kids.length === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ') || 'No steps yet';
+  }
+  function chainOf(g) { const out = []; let x = g, n = 0; while (x && n++ < 6) { out.push(x); x = x.parentId ? pgoal(x.parentId) : null; } return out; }
+  // Run a change, save, and celebrate when it completes the goal or the bigger goal it belongs to.
+  function withCelebrate(g, fn) {
+    const chain = g ? chainOf(g) : [], before = chain.map(x => progressOf(x));
+    fn(); save();
+    const hit = chain.find((x, i) => before[i] < 1 && progressOf(x) >= 1);
+    if (hit) { toast(`Goal reached: ${hit.title}. Well done! 🎉`); confetti(); }
+    render(); if (detailId) { const d = pgoal(detailId); if (d && !$('formSheet').hidden) goalDetail(d, true); }
+  }
+  function toggleHabit(g, iso = todayISO()) {
+    withCelebrate(g, () => { g.checks = g.checks || []; const i = g.checks.indexOf(iso); if (i >= 0) g.checks.splice(i, 1); else { g.checks.push(iso); buzz(); } });
+  }
+  function toggleStep(g, s) {
+    withCelebrate(g, () => { s.done = !s.done; s.doneAt = s.done ? Date.now() : null; if (s.done) buzz();
+      P().tasks.forEach(t => { if (t.stepId === s.id) { t.done = s.done; t.doneAt = s.doneAt; } }); });
+  }
+  function toggleTask(t) {
+    const g = t.goalId ? pgoal(t.goalId) : null;
+    withCelebrate(g, () => { t.done = !t.done; t.doneAt = t.done ? Date.now() : null; if (t.done) buzz();
+      if (t.stepId && g) { const s = (g.steps || []).find(x => x.id === t.stepId); if (s) { s.done = t.done; s.doneAt = t.doneAt; } } });
+  }
+  const weekTasks = w => P().tasks.filter(t => t.week === w);
+
+  /* ---------- small pieces ---------- */
+  function pring(p, color, label, size = 84) {
+    const R = 34, C = 2 * Math.PI * R, v = Math.max(0, Math.min(1, p));
+    return svgEl(`<svg class="ring" style="width:${size}px;height:${size}px" viewBox="0 0 84 84" role="img" aria-label="${Math.round(v * 100)}% ${label || ''}"><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--sunk)" stroke-width="9"/><circle cx="42" cy="42" r="${R}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${v * C} ${C}" transform="rotate(-90 42 42)"/><text x="42" y="47" text-anchor="middle">${Math.round(v * 100)}%</text></svg>`);
+  }
+  const pacePill = g => { const p = paceOf(g); return el('span', { class: `pill ${p.k}`, text: p.label }); };
+  const KIND = { steps: ['Milestones', '☑'], number: ['Target', '#'], habit: ['Habit', '↻'] };
+  const areaTag = g => { const a = areaOf(g); return el('span', { class: 'pl-area', style: `--c:${areaColor(g)}` }, a ? `${a.icon} ${a.name}` : 'No area'); };
+  function goalRow(g, opts = {}) {
+    const p = progressOf(g), a = areaOf(g), parent = g.parentId ? pgoal(g.parentId) : null;
+    return el('button', { type: 'button', class: 'pg-card', style: `--c:${areaColor(g)}`, onclick: () => goalDetail(g) },
+      el('span', { class: 'pg-ico', 'aria-hidden': 'true', text: a ? a.icon : KIND[g.kind][1] }),
+      el('span', { class: 'pg-main' },
+        el('span', { class: 'pg-top' }, el('b', { text: opts.label || g.title }), pacePill(g)),
+        el('span', { class: 'bar' }, el('i', { style: `width:${p * 100}%;background:${areaColor(g)}` })),
+        el('span', { class: 'pg-sub' }, el('span', { text: goalSummary(g) }), el('span', { class: 'num', text: `${Math.round(p * 100)}%` })),
+        opts.label ? null : opts.season ? el('span', { class: 'pg-meta', text: `${KIND[g.kind][0]} · ${seasonLabel(g.season)}${parent ? ` · part of ${parent.title}` : ''}` })
+          : parent ? el('span', { class: 'pg-meta', text: `Part of: ${parent.title} (${seasonLabel(parent.season)})` }) : null));
+  }
+  function habitTick(g, iso = todayISO()) {
+    const h = habitStats(g, iso), a = areaOf(g);
+    return el('button', { type: 'button', class: 'hb-tick', 'aria-pressed': String(h.today), style: `--c:${areaColor(g)}`, onclick: () => toggleHabit(g, iso) },
+      el('span', { class: 'hb-box', 'aria-hidden': 'true' }, ico('check')),
+      el('span', { class: 'hb-txt' }, el('b', { text: `${a ? a.icon + ' ' : ''}${g.title}` }),
+        el('span', { text: h.weekly ? `${h.thisWeek} of ${h.per} this week${h.streak ? ` · 🔥 ${h.streak} wk` : ''}` : h.streak ? `🔥 ${h.streak} day streak` : 'Start a streak today' })));
+  }
+  function taskRow(t) {
+    const g = t.goalId ? pgoal(t.goalId) : null;
+    return el('div', { class: `tk-row${t.done ? ' done' : ''}` },
+      el('button', { type: 'button', class: 'tk-box', 'aria-pressed': String(!!t.done), 'aria-label': `${t.done ? 'Mark not done' : 'Mark done'}: ${t.text}`, onclick: () => toggleTask(t) }, ico('check')),
+      el('span', { class: 'tk-txt' }, el('span', { text: t.text }), g ? el('button', { type: 'button', class: 'pl-area link', style: `--c:${areaColor(g)}`, onclick: () => goalDetail(g) }, `${areaOf(g) ? areaOf(g).icon + ' ' : ''}${g.title}`) : null),
+      el('button', { type: 'button', class: 'icon-btn tk-del', 'aria-label': `Delete task ${t.text}`, text: '×', onclick: () => { P().tasks = P().tasks.filter(x => x !== t); save(); render(); toast('Task removed.', '', { label: 'Undo', fn: () => { P().tasks.push(t); save(); render(); } }); } }));
+  }
+  function taskAdder(week, goalId) {
+    const inp = el('input', { maxlength: 100, placeholder: 'Add a task for this week', 'aria-label': 'New task' });
+    const goals = activeNow().filter(g => g.kind !== 'habit');
+    const sel = goalId ? null : el('select', { 'aria-label': 'Goal for this task' }, el('option', { value: '', text: 'No goal' }), goals.map(g => el('option', { value: g.id, text: `${areaOf(g) ? areaOf(g).icon + ' ' : ''}${g.title}` })));
+    const add = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; }
+      P().tasks.push({ id: uid(), text: v, week, done: false, goalId: goalId || (sel && sel.value) || null, createdAt: Date.now() }); P().started = true;
+      save(); render(); buzz(); setTimeout(() => { const i = document.querySelector('.tk-add input'); if (i) i.focus(); }, 0); };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    return el('div', { class: 'tk-add' }, inp, sel, el('button', { type: 'button', class: 'btn primary small', text: 'Add', onclick: add }));
+  }
+  const sectionHead = (title, btn, fn) => el('div', { class: 'panel-head' }, el('h2', { text: title }), btn ? el('button', { type: 'button', class: 'linkbtn', text: btn, onclick: fn }) : null);
+
+  /* ---------- Plan tab ---------- */
+  function viewPlan() {
+    const s = ui.sub.plan;
+    return s === 'savings' ? viewGoals() : s === 'goals' ? viewPlanGoals() : s === 'habits' ? viewHabits() : s === 'review' ? viewReview() : viewToday();
+  }
+  function planWelcome() {
+    return el('section', { class: 'panel pl-welcome' }, el('h2', { text: 'Plan your season, grow every week' }),
+      el('ol', { class: 'steps' },
+        el('li', { text: 'Pick a season (a year, quarter, month or week) and give it a theme, like "Build discipline".' }),
+        el('li', { text: 'Add goals in each life area: faith, health, career, finance, learning, family and more.' }),
+        el('li', { text: 'Break big goals into months and weeks. Tick off habits daily and tasks weekly.' }),
+        el('li', { text: 'Do a 5-minute review at the end of each week and see how far you have come.' })),
+      el('div', { class: 'acts', style: 'justify-content:flex-start' },
+        el('button', { type: 'button', class: 'btn primary', text: 'Add my first goal', onclick: () => goalEditor(null, {}) }),
+        el('button', { type: 'button', class: 'btn', text: 'Browse ideas', onclick: () => openIdeas() })));
+  }
+  function viewToday() {
+    const t = todayISO(), wk = mondayOf(t), box = el('div', { class: 'stack' }), active = activeNow(t);
+    const habits = active.filter(g => g.kind === 'habit'), tasks = weekTasks(wk);
+    const yk = seasonKey('year', t), mk = seasonKey('month', t), themeKey = P().themes[mk] ? mk : yk, theme = P().themes[themeKey];
+    const doneH = habits.filter(g => (g.checks || []).includes(t)).length, doneT = tasks.filter(x => x.done).length;
+    const n = habits.length + tasks.length, dayP = n ? (doneH + doneT) / n : 0;
+    const stat = (v, l) => el('div', { class: 'ph-stat' }, el('b', { class: 'num', text: v }), el('span', { text: l }));
+    box.append(el('section', { class: 'plan-hero' },
+      el('div', { class: 'ph-txt' }, el('span', { class: 'ph-date', text: dateObj(t).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }) }),
+        el('h2', { text: theme ? `“${theme}”` : 'Make this season count' }),
+        el('button', { type: 'button', class: 'ph-theme', text: theme ? `Theme for ${seasonLabel(themeKey)} · edit` : `Set a theme for ${seasonLabel(yk)}`, onclick: () => themeForm(theme ? themeKey : yk) }),
+        el('div', { class: 'ph-stats' }, stat(`${doneH}/${habits.length}`, 'habits today'), stat(`${doneT}/${tasks.length}`, 'tasks this week'), stat(`${Math.round(seasonProgress(yk) * 100)}%`, `${yk.slice(1)} goals`))),
+      pring(dayP, 'currentColor', 'of today and this week done', 92)));
+    if (!P().goals.length && !P().tasks.length) box.append(planWelcome());
+    const rv = P().reviews.find(r => r.week === wk), day = dateObj(t).getDay(), lastRv = P().reviews.find(r => r.week === addDays(wk, -7));
+    if (!rv && (day === 0 || day >= 5) && (P().goals.length || tasks.length)) box.append(nudge('Time for your weekly review', 'Five minutes: what went well, what to change, and your top 3 for next week.', 'Start review', () => { ui.plan.week = wk; ui.sub.plan = 'review'; render(); }));
+    else if (!lastRv && day >= 1 && day <= 2 && weekTasks(addDays(wk, -7)).length) box.append(nudge('Review last week', 'You have not reviewed last week yet. It takes five minutes.', 'Review', () => { ui.plan.week = addDays(wk, -7); ui.sub.plan = 'review'; render(); }));
+    box.append(el('section', { class: 'panel' }, sectionHead("Today's habits", '+ Habit', () => goalEditor(null, { kind: 'habit' })),
+      habits.length ? el('div', { class: 'hb-list' }, habits.map(g => habitTick(g, t)))
+        : el('div', { class: 'empty-state', text: 'Habits you want to build, like praying daily or exercising 3 times a week, show here to tick off each day.' })));
+    const carry = weekTasks(addDays(wk, -7)).filter(x => !x.done);
+    box.append(el('section', { class: 'panel' }, sectionHead(`This week · ${shortDay(wk)} – ${shortDay(addDays(wk, 6))}`, null),
+      tasks.length ? el('div', { class: 'tk-list' }, tasks.slice().sort((a, b) => a.done - b.done || a.createdAt - b.createdAt).map(taskRow))
+        : el('p', { class: 'hint', text: 'Small, concrete actions for this week. Link them to a goal so you can see what moves it forward.' }),
+      taskAdder(wk),
+      carry.length ? el('div', {}, el('button', { type: 'button', class: 'linkbtn', text: `Move ${carry.length} unfinished task${carry.length === 1 ? '' : 's'} from last week →`, onclick: () => { carry.forEach(x => { x.week = wk; }); save(); render(); toast(`${carry.length} task${carry.length === 1 ? '' : 's'} moved to this week.`); } })) : null));
+    const focus = active.filter(g => g.kind !== 'habit' && progressOf(g) < 1).sort((a, b) => (paceOf(a).k === 'warn' ? 0 : 1) - (paceOf(b).k === 'warn' ? 0 : 1) || seasonRange(a.season).end.localeCompare(seasonRange(b.season).end));
+    if (focus.length) box.append(el('section', { class: 'panel' }, sectionHead('Goals in progress', 'All goals →', () => { ui.sub.plan = 'goals'; render(); }),
+      el('div', { class: 'pg-list' }, focus.slice(0, 6).map(g => goalRow(g, { season: true })))));
+    return box;
+  }
+  const nudge = (title, text, btn, fn) => el('section', { class: 'pl-nudge' }, el('div', {}, el('b', { text: title }), el('p', { text })), el('button', { type: 'button', class: 'btn primary small', text: btn, onclick: fn }));
+  function themeForm(k) {
+    openForm({ title: `Theme for ${seasonLabel(k)}`, fields: [{ id: 'thText', label: 'A word or phrase to guide this season', value: P().themes[k] || '', placeholder: 'e.g. Build discipline' }], submit: 'Save theme',
+      onSubmit: v => { const s = v.thText.trim(); if (s) P().themes[k] = s; else delete P().themes[k]; P().started = true; save(); render(); toast(s ? 'Theme saved.' : 'Theme removed.'); return true; } });
+  }
+
+  /* ---------- Goals by season ---------- */
+  const curSeason = () => { const lv = ui.plan.level; return ui.plan.keys[lv] || seasonKey(lv, todayISO()); };
+  // Wheel of life: one wedge per area; its length is the average progress of that area's goals this season.
+  function lifeWheel(k) {
+    const areas = P().areas, n = areas.length; if (n < 3) return null;
+    const S = 260, c = S / 2, R = 96, r0 = 14, step = 2 * Math.PI / n, gap = 0.035;
+    const pt = (a, r) => `${(c + r * Math.cos(a)).toFixed(1)},${(c + r * Math.sin(a)).toFixed(1)}`;
+    const wedge = (i, r) => { const a0 = -Math.PI / 2 + i * step + gap, a1 = a0 + step - 2 * gap, big = step - 2 * gap > Math.PI ? 1 : 0;
+      return `M${pt(a0, r0)} L${pt(a0, r)} A${r},${r} 0 ${big} 1 ${pt(a1, r)} L${pt(a1, r0)} A${r0},${r0} 0 ${big} 0 ${pt(a0, r0)}Z`; };
+    const vals = areas.map(a => { const l = goalsIn(k).filter(g => g.areaId === a.id); return l.length ? l.reduce((s2, g) => s2 + progressOf(g), 0) / l.length : null; });
+    let s2 = [0.5, 1].map(f => `<circle class="gl" cx="${c}" cy="${c}" r="${(r0 + (R - r0) * f).toFixed(1)}" fill="none"/>`).join('');
+    areas.forEach((a, i) => {
+      s2 += `<path d="${wedge(i, R)}" fill="var(${a.color})" fill-opacity="${vals[i] == null ? .05 : .13}"/>`;
+      if (vals[i] != null && vals[i] > 0) s2 += `<path class="wedge" d="${wedge(i, r0 + (R - r0) * Math.min(1, vals[i]))}" fill="var(${a.color})"><title>${a.name}: ${Math.round(vals[i] * 100)}%</title></path>`;
+      const mid = -Math.PI / 2 + (i + .5) * step, [x, y] = pt(mid, R + 17).split(',');
+      s2 += `<text x="${x}" y="${(+y + 6).toFixed(1)}" text-anchor="middle" font-size="17" opacity="${vals[i] == null ? .35 : 1}"><title>${a.name}${vals[i] == null ? ': no goals' : `: ${Math.round(vals[i] * 100)}%`}</title>${a.icon}</text>`;
+    });
+    const avg = seasonProgress(k);
+    s2 += `<circle cx="${c}" cy="${c}" r="${r0 - 1}" fill="var(--surface)"/><text x="${c}" y="${c + 4}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--fg)">${Math.round(avg * 100)}%</text>`;
+    return svgEl(`<svg class="wheel" viewBox="0 0 ${S} ${S}" role="img" aria-label="Progress by life area">${s2}</svg>`);
+  }
+  function viewPlanGoals() {
+    const lv = ui.plan.level, k = curSeason(), here = seasonKey(lv, todayISO()), list = goalsIn(k), box = el('div', { class: 'stack' });
+    const go = key => { ui.plan.keys[lv] = key; render(); };
+    const sp = seasonProgress(k), behind = list.filter(g => paceOf(g).k === 'warn').length, done = list.filter(g => progressOf(g) >= 1).length;
+    box.append(el('section', { class: 'panel pl-season' },
+      el('div', { class: 'seg', role: 'group', 'aria-label': 'Season length' }, LEVELS.map(([v, l]) => el('button', { type: 'button', 'aria-pressed': String(v === lv), text: l, onclick: () => { ui.plan.level = v; lsSet('ledger-plan-level', v); render(); } }))),
+      el('div', { class: 'pl-nav' }, el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous', text: '‹', onclick: () => go(seasonShift(k, -1)) }),
+        el('div', { class: 'pl-nav-mid' }, el('b', { text: seasonLabel(k) }), el('span', { text: k === here ? `This ${lv}` : `${shortDay(seasonRange(k).start)} – ${shortDay(seasonRange(k).end)}` })),
+        el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next', text: '›', onclick: () => go(seasonShift(k, 1)) })),
+      k !== here ? el('div', { style: 'text-align:center' }, el('button', { type: 'button', class: 'linkbtn', text: `Back to this ${lv}`, onclick: () => go(here) })) : null,
+      el('div', { class: 'pl-sum' }, pring(sp, 'var(--accent)', 'of this season'),
+        el('div', { class: 'pl-sum-txt' },
+          el('button', { type: 'button', class: 'pl-theme', onclick: () => themeForm(k) }, P().themes[k] ? `“${P().themes[k]}”` : '+ Add a theme for this season'),
+          el('span', { text: list.length ? `${list.length} goal${list.length === 1 ? '' : 's'} · ${done} done${behind ? ` · ${behind} behind` : ''}` : 'No goals yet' }),
+          el('span', { class: 'hint', text: k === here ? `${Math.round(elapsedIn(k) * 100)}% of the ${lv} has passed` : todayISO() < seasonRange(k).start ? 'Coming up' : 'Finished' }))),
+      el('div', { class: 'acts', style: 'justify-content:flex-start' },
+        el('button', { type: 'button', class: 'btn primary small', text: '+ New goal', onclick: () => goalEditor(null, { season: k }) }),
+        el('button', { type: 'button', class: 'btn small', text: 'Ideas', onclick: () => openIdeas(k) }),
+        list.length ? el('button', { type: 'button', class: 'btn small', text: 'PDF', onclick: () => exportPlanPDF(k) }) : null)));
+    if (!list.length) {
+      const up = P().goals.filter(g => g.season !== k && LV[g.season[0]] !== lv && inSeason(g.season, seasonRange(k).start) && BREAK[LV[g.season[0]]].some(([l]) => l === lv) && !kidsOf(g).length && g.kind !== 'habit');
+      box.append(el('div', { class: 'empty-state' }, el('div', { text: `No goals for ${seasonLabel(k)} yet. Add one, pick from ideas${up.length ? ', or break a bigger goal down into this ' + lv : ''}.` }),
+        up.length ? el('div', { class: 'pg-list', style: 'width:100%' }, up.slice(0, 4).map(g => goalRow(g, { season: true }))) : null));
+      if (!P().goals.length) box.append(planWelcome());
+      return box;
+    }
+    const wheel = lifeWheel(k);
+    if (wheel) box.append(el('section', { class: 'panel' }, sectionHead('Life balance', 'Edit areas', () => setTab('more', 'areaPanel')),
+      el('div', { class: 'wheel-wrap' }, wheel, el('div', { class: 'wheel-legend' }, P().areas.map(a => { const l = list.filter(g => g.areaId === a.id); if (!l.length) return null; const v = l.reduce((s, g) => s + progressOf(g), 0) / l.length;
+        return el('div', { class: 'wl-row' }, el('span', { text: `${a.icon} ${a.name}` }), el('b', { class: 'num', text: `${Math.round(v * 100)}%` })); }))),
+      el('p', { class: 'hint', text: 'Each wedge fills up with the average progress of your goals in that area. Faded icons have no goals this season, which can be a sign of an area you are neglecting.' })));
+    const area = ui.plan.area;
+    const used = P().areas.filter(a => list.some(g => g.areaId === a.id));
+    if (used.length > 1) box.append(el('div', { class: 'chips scroll' }, el('button', { type: 'button', class: 'chip', 'aria-pressed': String(area === 'all'), text: 'All', onclick: () => { ui.plan.area = 'all'; render(); } }),
+      used.map(a => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(area === a.id), text: `${a.icon} ${a.name}`, onclick: () => { ui.plan.area = a.id; render(); } }))));
+    const groups = P().areas.map(a => [a, list.filter(g => g.areaId === a.id)]).concat([[null, list.filter(g => !areaOf(g))]]).filter(([a, l]) => l.length && (area === 'all' || !used.some(u => u.id === area) || (a && a.id === area)));
+    groups.forEach(([a, l]) => { const v = l.reduce((s, g) => s + progressOf(g), 0) / l.length;
+      box.append(el('section', { class: 'panel pl-group', style: `--c:${a ? `var(${a.color})` : 'var(--muted)'}` },
+        el('div', { class: 'panel-head' }, el('h2', { class: 'pl-gh' }, el('span', { class: 'pl-gi', text: a ? a.icon : '•' }), a ? a.name : 'No area'), el('span', { class: 'num pl-gp', text: `${Math.round(v * 100)}%` })),
+        el('div', { class: 'pg-list' }, l.map(g => goalRow(g))))); });
+    return box;
+  }
+
+  /* ---------- goal page ---------- */
+  let detailId = null;
+  function goalDetail(g, keepScroll) {
+    const sheetEl = $('genForm'), top = keepScroll ? sheetEl.scrollTop : 0;
+    detailId = g.id; formCfg = null;
+    const p = progressOf(g), lv = LV[g.season[0]], kids = kidsOf(g), parent = g.parentId ? pgoal(g.parentId) : null, color = areaColor(g);
+    const refresh = () => { save(); render(); goalDetail(g, true); };
+    const nodes = [
+      el('div', { class: 'gd-tags' }, areaTag(g), el('span', { class: 'pl-area', text: `${KIND[g.kind][0]} · ${seasonLabel(g.season)}` })),
+      el('div', { class: 'gd-top', style: `--c:${color}` }, pring(p, color, 'done'), el('div', { class: 'gd-top-txt' }, el('h3', { text: g.title }), el('div', { text: goalSummary(g) }), pacePill(g))),
+      g.why ? el('p', { class: 'gd-why', text: `Why: ${g.why}` }) : null,
+      parent ? el('button', { type: 'button', class: 'linkbtn', style: 'justify-self:start', text: `↑ Part of: ${parent.title} (${seasonLabel(parent.season)})`, onclick: () => goalDetail(parent) }) : null];
+    if (g.kind === 'steps') {
+      const wk = mondayOf(todayISO());
+      const list = el('div', { class: 'gd-steps' }, (g.steps || []).map(s => {
+        const planned = P().tasks.some(t => t.stepId === s.id && t.week === wk);
+        return el('div', { class: `tk-row${s.done ? ' done' : ''}` },
+          el('button', { type: 'button', class: 'tk-box', 'aria-pressed': String(!!s.done), 'aria-label': `${s.done ? 'Mark not done' : 'Mark done'}: ${s.text}`, onclick: () => toggleStep(g, s) }, ico('check')),
+          el('span', { class: 'tk-txt' }, el('span', { text: s.text })),
+          !s.done ? el('button', { type: 'button', class: 'icon-btn small', text: planned ? 'This week ✓' : '+ This week', disabled: planned || null, onclick: () => { P().tasks.push({ id: uid(), text: s.text, week: wk, done: false, goalId: g.id, stepId: s.id, createdAt: Date.now() }); refresh(); toast('Added to this week\'s tasks.'); } }) : null);
+      }));
+      const inp = el('input', { maxlength: 100, placeholder: 'Add a step', 'aria-label': 'New step' });
+      const addStep = () => { const v = inp.value.trim(); if (!v) return; g.steps = g.steps || []; g.steps.push({ id: uid(), text: v, done: false }); refresh(); setTimeout(() => { const i = $('genBody').querySelector('.gd-add input'); if (i) i.focus(); }, 0); };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addStep(); } });
+      nodes.push(el('div', { class: 'field' }, el('span', { class: 'label', text: 'Milestones' }), (g.steps || []).length ? list : el('p', { class: 'hint', text: 'Break the goal into clear steps. Tick them off as you go.' }),
+        el('div', { class: 'tk-add gd-add' }, inp, el('button', { type: 'button', class: 'btn small', text: 'Add', onclick: addStep }))));
+    } else if (g.kind === 'number') {
+      const v = numValue(g), sg = g.link && g.link.startsWith('goal:') ? data.goals.find(x => x.id === g.link.slice(5)) : null;
+      nodes.push(el('div', { class: 'gd-num' }, el('b', { class: 'num', text: fmtVal(g, v) }), el('span', { text: ` of ${fmtVal(g, g.target)}` }),
+        g.target > v ? el('div', { class: 'hint', text: `${fmtVal(g, g.target - v)} to go${todayISO() <= seasonRange(g.season).end && todayISO() >= seasonRange(g.season).start ? ` · about ${fmtVal(g, (g.target - v) / Math.max(1, Math.ceil((daysBetween(todayISO(), seasonRange(g.season).end) + 1) / 7)))} a week` : ''}` }) : el('div', { class: 'hint good', text: 'Target reached.' })));
+      if (g.link === 'saved') nodes.push(el('p', { class: 'hint', text: `Counts the savings and investments you record in Ledger between ${niceDate(seasonRange(g.season).start)} and ${niceDate(seasonRange(g.season).end)}.` }));
+      else if (g.link) nodes.push(el('p', { class: 'hint', text: sg ? `Follows your savings goal "${sg.name}".` : 'The savings goal it followed was deleted.' }));
+      else {
+        nodes.push(el('div', {}, el('button', { type: 'button', class: 'btn primary small', text: '+ Log progress', onclick: () => logForm(g) })));
+        const logs = (g.log || []).slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+        if (logs.length) nodes.push(el('div', { class: 'gd-log' }, logs.map(x => el('div', { class: 'gd-log-row' }, el('span', { class: 'num', text: `${x.v >= 0 ? '+' : ''}${fmtVal(g, x.v)}` }), el('span', { class: 'hint', text: `${niceDate(x.date)}${x.note ? ` · ${x.note}` : ''}` }),
+          el('button', { type: 'button', class: 'icon-btn small', text: '×', 'aria-label': 'Remove entry', onclick: () => { g.log = g.log.filter(y => y !== x); refresh(); } })))));
+      }
+    } else {
+      const h = habitStats(g), t = todayISO();
+      nodes.push(el('div', { class: 'gd-hstats' }, [[`🔥 ${h.streak}`, `${h.unit} streak`], [`${h.best}`, 'best streak'], [`${h.done}/${h.full}`, h.weekly ? 'times this season' : 'days this season']].map(([a, b]) => el('div', {}, el('b', { class: 'num', text: a }), el('span', { text: b })))),
+        weekDots(g), heatmap(g));
+      if (inSeason(g.season, t)) nodes.push(el('button', { type: 'button', class: `btn ${h.today ? '' : 'primary'}`, text: h.today ? 'Done today ✓ (tap to undo)' : 'Mark done today', onclick: () => toggleHabit(g, t) }));
+    }
+    // break down into smaller seasons
+    if (kids.length) nodes.push(el('div', { class: 'field' }, el('span', { class: 'label', text: `Broken down (${kids.length})` }), el('div', { class: 'pg-list' }, kids.map(c => goalRow(c, { label: seasonLabel(c.season) })))));
+    else if (BREAK[lv].length && g.kind !== 'habit') nodes.push(el('div', { class: 'gd-break' }, el('span', { class: 'hint', text: `Make it doable: split it into ${BREAK[lv].map(b => b[1]).join(' or ')}${g.kind === 'number' ? ', with the target shared out' : ''}.` }),
+      el('div', { class: 'acts', style: 'justify-content:flex-start' }, BREAK[lv].map(([l, name]) => el('button', { type: 'button', class: 'btn small', text: `Break into ${name}`, onclick: () => breakDown(g, l) })))));
+    // reminders
+    const { end } = seasonRange(g.season), rec = g.kind === 'habit' ? (g.habit.per === 'week' ? 'WEEKLY' : 'DAILY') : null;
+    const when = rec ? (todayISO() > seasonRange(g.season).start ? todayISO() : seasonRange(g.season).start) : end;
+    nodes.push(el('div', { class: 'field' }, el('span', { class: 'label', text: 'Reminder' }),
+      el('p', { class: 'hint', text: rec ? `Adds a ${rec === 'DAILY' ? 'daily' : 'weekly'} 7:00 am reminder until ${niceDate(end)}. Change the time in your calendar.` : `Adds the deadline (${niceDate(end)}) to your calendar with a reminder a week before.` }),
+      el('div', { class: 'acts', style: 'justify-content:flex-start' },
+        el('a', { class: 'btn small', href: calLink(g.title, calDetails(g), when, rec, end), target: '_blank', rel: 'noopener', text: 'Google Calendar' }),
+        el('button', { type: 'button', class: 'btn small', text: 'Other calendar (.ics)', onclick: () => saveIcs(g.title, calDetails(g), when, rec, end) }))));
+    $('genTitle').textContent = 'Goal';
+    $('genBody').replaceChildren(...nodes.filter(Boolean));
+    const acts = $('genActs'); acts.replaceChildren(
+      armDelete(el('button', { type: 'button', class: 'btn danger', text: 'Delete' }), () => deleteGoal(g)),
+      el('button', { type: 'button', class: 'btn', text: g.status === 'active' ? (g.kind === 'habit' ? 'End habit' : 'Mark done') : 'Reopen', onclick: () => withCelebrate(g, () => { if (g.status === 'active') { g.status = g.kind === 'habit' ? 'dropped' : 'done'; g.doneAt = Date.now(); } else { g.status = 'active'; g.doneAt = null; } }) }),
+      el('span', { class: 'spacer' }),
+      el('button', { type: 'button', class: 'btn', text: 'Edit', onclick: () => goalEditor(g) }),
+      el('button', { type: 'button', class: 'btn primary', text: 'Done', onclick: () => { detailId = null; closeForm(); } }));
+    $('formSheet').hidden = false;
+    sheetEl.scrollTop = top;
+  }
+  function deleteGoal(g) {
+    const kids = kidsOf(g);
+    kids.forEach(c => { c.parentId = g.parentId || null; });
+    P().tasks.forEach(t => { if (t.goalId === g.id) { t.goalId = null; t.stepId = null; } });
+    P().goals = P().goals.filter(x => x !== g); detailId = null;
+    save(); closeForm(); render(); toast(`${g.title} deleted.${kids.length ? ' Its smaller goals were kept.' : ''}`);
+  }
+  function weekDots(g) {
+    const t = todayISO(), wk = mondayOf(t), set = new Set(g.checks || []);
+    return el('div', { class: 'wk-dots', role: 'group', 'aria-label': 'This week' }, [0, 1, 2, 3, 4, 5, 6].map(i => { const d = addDays(wk, i), ok = d <= t && inSeason(g.season, d);
+      return el('button', { type: 'button', class: 'wk-dot', 'aria-pressed': String(set.has(d)), disabled: !ok || null, 'aria-label': `${DOW[i]} ${shortDay(d)}`, onclick: () => toggleHabit(g, d) }, el('span', { text: DOW[i][0] }), el('i', {}, ico('check'))); }));
+  }
+  const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  function heatmap(g, weeks = 15) {
+    const t = todayISO(), last = mondayOf(t), first = addDays(last, -7 * (weeks - 1)), set = new Set(g.checks || []), cs = 13, gap = 3;
+    let s = '';
+    for (let w = 0; w < weeks; w++) for (let d = 0; d < 7; d++) {
+      const iso = addDays(first, w * 7 + d), x = w * (cs + gap), y = d * (cs + gap), fut = iso > t, inS = inSeason(g.season, iso);
+      s += `<rect x="${x}" y="${y}" width="${cs}" height="${cs}" rx="3" fill="${set.has(iso) ? areaColor(g) : 'var(--sunk)'}" opacity="${fut ? .25 : inS ? 1 : .5}"><title>${niceDate(iso)}${set.has(iso) ? ': done' : ''}</title></rect>`;
+    }
+    const W = weeks * (cs + gap) - gap, H = 7 * (cs + gap) - gap;
+    return el('div', { class: 'heat' }, svgEl(`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Last ${weeks} weeks">${s}</svg>`), el('span', { class: 'hint', text: `Last ${weeks} weeks, Monday at the top` }));
+  }
+  function logForm(g) {
+    const dl = detailId;
+    openForm({ title: `Log progress: ${g.title}`, fields: [
+      { id: 'lgV', label: g.money ? 'Amount' : `How many${g.unit ? ` ${g.unit}` : ''}?`, money: true, required: true, placeholder: g.money ? '0.00' : 'e.g. 1' },
+      { id: 'lgDate', label: 'Date', type: 'date', value: todayISO() }, { id: 'lgNote', label: 'Note (optional)', placeholder: 'e.g. Finished "Atomic Habits"' }],
+      submit: 'Log it',
+      onSubmit: v => {
+        const n = parseFloat(String(v.lgV).replace(/[^0-9.\-]/g, '')); if (!isFinite(n) || n === 0) { toast('Enter a number, like 1 or 2.5.', 'warn'); return false; }
+        const val = g.money ? Math.round(n * 100) : n;
+        withCelebrate(g, () => { g.log = g.log || []; g.log.push({ id: uid(), date: v.lgDate || todayISO(), v: val, note: v.lgNote.trim() }); });
+        toast(`Logged ${fmtVal(g, val)}.`);
+        setTimeout(() => { if (dl) { const d = pgoal(dl); if (d) goalDetail(d); } }, 0);
+        return true;
+      } });
+  }
+  function breakDown(g, level) {
+    const all = subSeasons(g.season, level), t = todayISO(), list = all.filter(k => seasonRange(k).end >= t);
+    if (!list.length) { toast('This season is over, so there is nothing left to split.', 'warn'); return; }
+    const rest = g.kind === 'number' ? Math.max(0, g.target - numValue(g)) : 0;
+    const base = g.money ? Math.floor(rest / list.length) : Math.round(rest / list.length * 100) / 100;
+    list.forEach((k, i) => {
+      const c = { id: uid(), title: g.title, why: '', areaId: g.areaId, season: k, kind: g.kind, status: 'active', parentId: g.id, steps: [], log: [], checks: [], createdAt: Date.now() + i };
+      if (g.kind === 'number') Object.assign(c, { unit: g.unit, money: g.money, link: g.link ? 'saved' : null, target: i === list.length - 1 && g.money ? rest - base * (list.length - 1) : base || (g.money ? 100 : 1) });
+      P().goals.push(c);
+    });
+    save(); render(); goalDetail(g, true);
+    toast(`Split into ${list.length} ${level}${list.length === 1 ? '' : 's'}${list.length < all.length ? ' (from this one on)' : ''}.`);
+  }
+
+  /* ---------- calendar reminders (opened by the user; nothing is sent in the background) ---------- */
+  const icsD = iso => iso.replace(/-/g, '');
+  const calDetails = g => [g.why ? `Why: ${g.why}` : null, `${KIND[g.kind][0]} for ${seasonLabel(g.season)}`, 'From your Ledger plan'].filter(Boolean).join('\n');
+  function calLink(title, details, iso, rec, until) {
+    const dates = rec ? `${icsD(iso)}T070000/${icsD(iso)}T071500` : `${icsD(iso)}/${icsD(addDays(iso, 1))}`;
+    let tz = 'UTC'; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch {}
+    return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(title)}&dates=${dates}&details=${encodeURIComponent(details)}${rec ? `&ctz=${encodeURIComponent(tz)}&recur=${encodeURIComponent(`RRULE:FREQ=${rec};UNTIL=${icsD(until)}`)}` : ''}`;
+  }
+  function saveIcs(title, details, iso, rec, until) {
+    const esc = s => String(s).replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n'), stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Ledger//Plan//EN', 'BEGIN:VEVENT', `UID:${uid()}@ledger`, `DTSTAMP:${stamp}`,
+      rec ? `DTSTART:${icsD(iso)}T070000` : `DTSTART;VALUE=DATE:${icsD(iso)}`, rec ? `DTEND:${icsD(iso)}T071500` : `DTEND;VALUE=DATE:${icsD(addDays(iso, 1))}`,
+      rec ? `RRULE:FREQ=${rec};UNTIL=${icsD(until)}T235959` : null, `SUMMARY:${esc(title)}`, `DESCRIPTION:${esc(details)}`,
+      'BEGIN:VALARM', `TRIGGER:${rec ? '-PT0M' : '-P7D'}`, 'ACTION:DISPLAY', `DESCRIPTION:${esc(title)}`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].filter(Boolean);
+    saveFile(`${title.replace(/[^\w ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 40) || 'goal'}.ics`, lines.join('\r\n'), 'text/calendar');
+  }
+
+  /* ---------- goal editor ---------- */
+  function goalEditor(g, preset = {}) {
+    const src = g || preset;
+    let kind = src.kind || 'steps';
+    const title = el('input', { id: 'geTitle', maxlength: 80, required: true, placeholder: 'e.g. Read 12 books' }); title.value = src.title || '';
+    const why = el('textarea', { id: 'geWhy', maxlength: 300, rows: 2, placeholder: 'What will this change for you? (optional)' }); why.value = src.why || '';
+    const area = el('select', { id: 'geArea' }, el('option', { value: '', text: 'Choose…', disabled: true }), P().areas.map(a => el('option', { value: a.id, text: `${a.icon} ${a.name}` })), el('option', { value: '-', text: 'No area' }));
+    area.value = g ? (g.areaId && areaOf(g) ? g.areaId : '-') : src.areaId && P().areas.some(a => a.id === src.areaId) ? src.areaId : ui.sub.plan === 'goals' && P().areas.some(a => a.id === ui.plan.area) ? ui.plan.area : '';
+    const startKey = src.season || (ui.sub.plan === 'goals' ? curSeason() : seasonKey('year', todayISO()));
+    const lvSel = el('select', { id: 'geLevel', 'aria-label': 'Season length' }, LEVELS.map(([v, l]) => el('option', { value: v, text: l })));
+    const perSel = el('select', { id: 'gePeriod', 'aria-label': 'Season' });
+    const fillPeriods = keep => { const lv = lvSel.value, here = seasonKey(lv, todayISO()), n = { year: 4, quarter: 7, month: 13, week: 9 }[lv], keys = [];
+      for (let i = -1; i < n; i++) keys.push(seasonShift(here, i));
+      if (keep && LV[keep[0]] === lv && !keys.includes(keep)) keys.unshift(keep);
+      perSel.replaceChildren(...keys.map(k => el('option', { value: k, text: `${seasonLabel(k)}${k === here ? ` (this ${lv})` : ''}` })));
+      perSel.value = keep && LV[keep[0]] === lv ? keep : here; };
+    lvSel.value = LV[startKey[0]]; fillPeriods(startKey); lvSel.onchange = () => fillPeriods(null);
+    // kind
+    const kinds = el('div', { class: 'seg', role: 'group', 'aria-label': 'How to track it' }, [['steps', 'Milestones'], ['number', 'Target'], ['habit', 'Habit']].map(([v, l]) =>
+      el('button', { type: 'button', 'data-k': v, 'aria-pressed': String(v === kind), text: l, onclick: () => { kind = v; showKind(); } })));
+    const kindHint = el('p', { class: 'hint' });
+    // milestones
+    const stepsBox = el('div', { class: 'subs-ed' });
+    const addStepRow = s => { const inp = el('input', { maxlength: 100, placeholder: 'e.g. Register for the course', 'aria-label': 'Step' }); inp.value = s ? s.text : ''; inp.dataset.id = s ? s.id : '';
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addStepRow(null).focus(); } });
+      const row = el('div', { class: 'sub-row' }, inp, el('button', { type: 'button', class: 'icon-btn', text: 'Remove', onclick: () => row.remove() })); stepsBox.append(row); return inp; };
+    const presetSteps = (src.steps || []).map(s => typeof s === 'string' ? { id: '', text: s } : s);
+    presetSteps.forEach(addStepRow); if (!presetSteps.length) addStepRow(null);
+    const stepsSec = el('div', { class: 'field' }, el('span', { class: 'label', text: 'Steps' }), stepsBox, el('div', {}, el('button', { type: 'button', class: 'linkbtn', text: '+ Add step', onclick: () => addStepRow(null).focus() })));
+    // number
+    const isMoney = el('select', { id: 'geMeasure' }, el('option', { value: 'count', text: 'A number (books, km, times…)' }), el('option', { value: 'money', text: `Money (${data.currency})` }));
+    isMoney.value = src.money ? 'money' : 'count';
+    const target = el('input', { id: 'geTarget', class: 'num', inputmode: 'decimal', placeholder: 'e.g. 12' }); if (src.target) target.value = src.money ? (src.target / 100).toFixed(2) : src.target;
+    const unit = el('input', { id: 'geUnit', maxlength: 20, placeholder: 'e.g. books' }); unit.value = src.unit || '';
+    const link = el('select', { id: 'geLink' }, el('option', { value: '', text: 'I will log it myself' }), el('option', { value: 'saved', text: 'Money I set aside in this season (savings + investments)' }),
+      data.goals.map(sg => el('option', { value: `goal:${sg.id}`, text: `Savings goal: ${sg.name}` })));
+    link.value = src.link && [...link.options].some(o => o.value === src.link) ? src.link : '';
+    const unitF = el('div', { class: 'field' }, el('label', { class: 'label', for: 'geUnit', text: 'Unit' }), unit), linkF = el('div', { class: 'field full' }, el('label', { class: 'label', for: 'geLink', text: 'Track it automatically from Ledger?' }), link);
+    const numSec = el('div', { class: 'stack-sm' }, el('div', { class: 'field' }, el('label', { class: 'label', for: 'geMeasure', text: 'Measure' }), isMoney),
+      el('div', { class: 'row2' }, el('div', { class: 'field' }, el('label', { class: 'label', for: 'geTarget', text: 'Target' }), target), unitF), linkF);
+    const showMoney = () => { const m = isMoney.value === 'money'; unitF.hidden = m; linkF.hidden = !m; target.placeholder = m ? '0.00' : 'e.g. 12'; };
+    isMoney.onchange = showMoney; showMoney();
+    // habit
+    const freq = el('select', { id: 'geFreq' }, el('option', { value: 'day', text: 'Every day' }), [1, 2, 3, 4, 5, 6].map(n => el('option', { value: `w${n}`, text: `${n} time${n === 1 ? '' : 's'} a week` })));
+    freq.value = src.habit && src.habit.per === 'week' ? `w${src.habit.times || 1}` : 'day';
+    const habSec = el('div', { class: 'field' }, el('label', { class: 'label', for: 'geFreq', text: 'How often' }), freq);
+    const showKind = () => { kinds.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === kind)));
+      stepsSec.hidden = kind !== 'steps'; numSec.hidden = kind !== 'number'; habSec.hidden = kind !== 'habit';
+      kindHint.textContent = { steps: 'A checklist of steps. Progress is the share of steps done.', number: 'A number to reach, like 12 books, 100 km or an amount of money.', habit: 'Something you repeat. Tick it off each time and build a streak.' }[kind]; };
+    showKind();
+    $('genTitle').textContent = g ? 'Edit goal' : 'New goal';
+    $('genBody').replaceChildren(
+      el('div', { class: 'field' }, el('label', { class: 'label', for: 'geTitle', text: 'Goal' }), title),
+      el('div', { class: 'row2' }, el('div', { class: 'field' }, el('label', { class: 'label', for: 'geArea', text: 'Life area' }), area),
+        el('div', { class: 'field' }, el('label', { class: 'label', for: 'geLevel', text: 'Season' }), el('div', { class: 'ge-season' }, lvSel, perSel))),
+      el('div', { class: 'field' }, el('span', { class: 'label', text: 'How will you track it?' }), kinds, kindHint),
+      stepsSec, numSec, habSec,
+      el('div', { class: 'field' }, el('label', { class: 'label', for: 'geWhy', text: 'Why it matters' }), why));
+    const acts = $('genActs'); acts.replaceChildren(el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => { if (g) goalDetail(g); else closeForm(); } }), el('span', { class: 'spacer' }), el('button', { type: 'submit', class: 'btn primary', text: g ? 'Save' : 'Add goal' }));
+    formCfg = { fields: [], onSubmit: () => {
+      const tt = title.value.trim(); if (!tt) { title.focus(); return false; }
+      if (!area.value) { toast('Pick the life area this goal belongs to.', 'warn'); area.focus(); return false; }
+      const f = { title: tt, why: why.value.trim(), areaId: area.value === '-' ? null : area.value, season: perSel.value, kind };
+      if (kind === 'steps') {
+        const old = new Map(((g && g.steps) || []).map(s => [s.id, s]));
+        f.steps = [...stepsBox.querySelectorAll('input')].map(i => ({ id: i.dataset.id || uid(), text: i.value.trim(), done: !!(old.get(i.dataset.id) || {}).done, doneAt: (old.get(i.dataset.id) || {}).doneAt || null })).filter(s => s.text);
+      } else if (kind === 'number') {
+        const m = isMoney.value === 'money', n = parseFloat(String(target.value).replace(/[^0-9.]/g, ''));
+        if (!isFinite(n) || n <= 0) { toast('Enter a target greater than zero.', 'warn'); target.focus(); return false; }
+        Object.assign(f, { money: m, target: m ? Math.round(n * 100) : n, unit: m ? '' : unit.value.trim(), link: m ? link.value || null : null });
+        if (g && g.kind === 'number' && !!g.money !== m && (g.log || []).length) f.log = [];
+      } else {
+        f.habit = freq.value === 'day' ? { per: 'day', times: 7 } : { per: 'week', times: +freq.value.slice(1) };
+      }
+      if (g) Object.assign(g, f);
+      else P().goals.push({ id: uid(), status: 'active', steps: [], log: [], checks: [], parentId: null, createdAt: Date.now(), ...f });
+      P().started = true; save(); buzz();
+      toast(g ? 'Goal saved.' : `Added to ${seasonLabel(f.season)}.`);
+      setTimeout(() => { if (!g) { ui.plan.level = LV[f.season[0]]; lsSet('ledger-plan-level', ui.plan.level); ui.plan.keys[ui.plan.level] = f.season; if (ui.sub.plan === 'today' && kind !== 'habit') ui.sub.plan = 'goals'; } render(); if (g) goalDetail(g); }, 0);
+      return true;
+    } };
+    $('formSheet').hidden = false;
+    if (!g) setTimeout(() => title.focus(), 60);
+  }
+
+  /* ---------- ideas to start from ---------- */
+  const IDEAS = {
+    'Faith & spirit': [['Pray every day', 'habit', { habit: { per: 'day' } }], ['Read the whole Bible', 'number', { target: 1189, unit: 'chapters' }], ['Fast once a week', 'habit', { habit: { per: 'week', times: 1 } }], ['Join a Bible study group', 'steps', { steps: ['Find a group', 'Attend the first meeting', 'Attend every week for a month'] }]],
+    'Health & fitness': [['Exercise 3 times a week', 'habit', { habit: { per: 'week', times: 3 } }], ['Walk or run 100 km', 'number', { target: 100, unit: 'km' }], ['Drink 2 litres of water daily', 'habit', { habit: { per: 'day' } }], ['Lose 5 kg', 'number', { target: 5, unit: 'kg' }], ['Full medical check-up', 'steps', { steps: ['Book the appointment', 'Do the tests', 'Go over the results with the doctor'] }]],
+    'Career & work': [['Earn a certification', 'steps', { steps: ['Choose the certification', 'Register and pay', 'Make a study plan', 'Write the exam'] }], ['Get a promotion or new role', 'steps', { steps: ['Update my CV', 'Update my LinkedIn', 'Talk to my manager or apply to 10 roles', 'Prepare for interviews'] }], ['Meet new people in my field', 'number', { target: 24, unit: 'contacts' }]],
+    Finance: [['Save money this season', 'number', { money: true, link: 'saved' }], ['Pay off a debt', 'number', { money: true }], ['Record every expense daily', 'habit', { habit: { per: 'day' } }], ['Start investing', 'steps', { steps: ['Learn about T-bills and mutual funds', 'Open an account', 'Make the first investment', 'Set up a monthly amount'] }]],
+    'Learning & skills': [['Read 12 books', 'number', { target: 12, unit: 'books' }], ['Learn a new skill', 'steps', { steps: ['Pick the skill', 'Find a course or mentor', 'Practise every week', 'Build something with it'] }], ['Study 30 minutes a day', 'habit', { habit: { per: 'day' } }]],
+    'Family & relationships': [['Call my parents every week', 'habit', { habit: { per: 'week', times: 1 } }], ['Quality time with family', 'habit', { habit: { per: 'week', times: 1 } }], ['Plan a family trip', 'steps', { steps: ['Pick a place', 'Set a budget', 'Book transport and stay', 'Go and enjoy it'] }]],
+    'Personal growth': [['Journal every day', 'habit', { habit: { per: 'day' } }], ['Wake up by 5:30 am', 'habit', { habit: { per: 'week', times: 5 } }], ['Read 10 pages a day', 'habit', { habit: { per: 'day' } }], ['Less than 1 hour of social media a day', 'habit', { habit: { per: 'day' } }]],
+    'Fun & rest': [['Visit 4 new places', 'number', { target: 4, unit: 'places' }], ['One full rest day a week', 'habit', { habit: { per: 'week', times: 1 } }], ['Pick up a hobby', 'steps', { steps: ['Choose the hobby', 'Get what I need', 'Do it 5 times'] }]],
+    'Giving & community': [['Volunteer 6 times', 'number', { target: 6, unit: 'times' }], ['Mentor someone', 'steps', { steps: ['Find someone to mentor', 'First meeting', 'Meet every month'] }], ['Support a cause every month', 'number', { target: 12, unit: 'gifts' }]],
+    'Home & environment': [['Declutter the house', 'steps', { steps: ['Wardrobe', 'Kitchen', 'Store room', 'Give away or sell what I do not need'] }], ['Tidy my room daily', 'habit', { habit: { per: 'day' } }], ['Plant a small garden', 'steps', { steps: ['Choose the spot', 'Buy seeds and pots', 'Plant', 'Water every day for a month'] }]],
+  };
+  function openIdeas(k) {
+    const season = k || (ui.sub.plan === 'goals' ? curSeason() : seasonKey('year', todayISO()));
+    const groups = P().areas.map(a => [a, IDEAS[a.name] || []]).filter(([, l]) => l.length);
+    openInfo(`Ideas for ${seasonLabel(season)}`, [el('p', { class: 'hint', text: 'Tap an idea to make it yours. You can change the wording, target and season before saving.' }),
+      ...groups.map(([a, l]) => el('div', { class: 'idea-group' }, el('span', { class: 'label', text: `${a.icon} ${a.name}` }),
+        el('div', { class: 'chips' }, l.map(([t, kind, extra]) => el('button', { type: 'button', class: 'chip', onclick: () => goalEditor(null, { title: t, kind, areaId: a.id, season, ...extra }) }, `${KIND[kind][1]} ${t}`)))))], 'Close');
+  }
+
+  /* ---------- Habits ---------- */
+  function viewHabits() {
+    const t = todayISO(), all = P().goals.filter(g => g.kind === 'habit'), box = el('div', { class: 'stack' });
+    const active = all.filter(g => g.status === 'active' && inSeason(g.season, t)), other = all.filter(g => !active.includes(g));
+    const done = active.filter(g => (g.checks || []).includes(t)).length, top = active.map(g => [g, habitStats(g)]).sort((a, b) => b[1].streak - a[1].streak)[0];
+    box.append(el('section', { class: 'panel' }, el('div', { class: 'panel-head' }, el('div', {}, el('span', { class: 'label', text: 'Today' }), el('div', { class: 'num', style: 'font-size:1.3rem', text: active.length ? `${done} of ${active.length} done` : 'No habits yet' })),
+      el('button', { type: 'button', class: 'btn primary small', text: '+ New habit', onclick: () => goalEditor(null, { kind: 'habit' }) })),
+      top && top[1].streak ? el('p', { class: 'hint', text: `Longest streak going: ${top[0].title}, ${top[1].streak} ${top[1].unit}${top[1].streak === 1 ? '' : 's'} 🔥` }) : el('p', { class: 'hint', text: 'Small things done often change the most. Tap a day to tick it; you can fill in days you missed this week.' })));
+    if (!active.length) box.append(el('div', { class: 'empty-state' }, el('div', { text: 'No habits running right now. Start with one or two, like praying daily or exercising 3 times a week.' }),
+      el('div', { class: 'chips' }, Object.values(IDEAS).flat().filter(i => i[1] === 'habit').slice(0, 6).map(([title, kind, extra]) => { const a = P().areas.find(x => (IDEAS[x.name] || []).some(i => i[0] === title));
+        return el('button', { type: 'button', class: 'chip', text: `↻ ${title}`, onclick: () => goalEditor(null, { title, kind, areaId: a ? a.id : null, ...extra }) }); }))));
+    active.forEach(g => { const h = habitStats(g), a = areaOf(g);
+      box.append(el('section', { class: 'panel hb-card', style: `--c:${areaColor(g)}` },
+        el('div', { class: 'panel-head' }, el('button', { type: 'button', class: 'hb-title', onclick: () => goalDetail(g) }, el('span', { text: a ? a.icon : '↻' }), el('b', { text: g.title })),
+          el('span', { class: 'hb-streak num', text: `🔥 ${h.streak}` })),
+        el('div', { class: 'hint', text: `${h.weekly ? `${h.per} times a week · ${h.thisWeek} so far this week` : 'Every day'} · best ${h.best} · ${h.done}/${h.full} this season (${seasonLabel(g.season)})` }),
+        weekDots(g), heatmap(g)));
+    });
+    if (other.length) box.append(el('section', { class: 'panel' }, sectionHead('Upcoming and finished', null), el('div', { class: 'pg-list' }, other.map(g => goalRow(g, { season: true })))));
+    return box;
+  }
+
+  /* ---------- Weekly review ---------- */
+  const MOODS = [['1', '😞', 'Rough'], ['2', '🙁', 'Meh'], ['3', '😐', 'Okay'], ['4', '🙂', 'Good'], ['5', '😄', 'Great']];
+  function weekFacts(wk) {
+    const end = addDays(wk, 6), t = todayISO(), upto = end < t ? end : t, tasks = weekTasks(wk);
+    let due = 0, hit = 0;
+    P().goals.filter(g => g.kind === 'habit' && g.status !== 'dropped').forEach(g => {
+      const from = effStart(g), days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(wk, i)).filter(d => d <= upto && d >= from && inSeason(g.season, d)); if (!days.length) return;
+      const c = (g.checks || []).filter(d => days.includes(d)).length, h = g.habit || {};
+      due += h.per === 'week' ? Math.min(days.length, h.times || 1) : days.length; hit += h.per === 'week' ? Math.min(c, h.times || 1) : c;
+    });
+    const inWk = ms => ms && toISO(new Date(ms)) >= wk && toISO(new Date(ms)) <= end;
+    const steps = P().goals.reduce((s, g) => s + (g.steps || []).filter(x => x.done && inWk(x.doneAt)).length + (g.log || []).filter(x => x.date >= wk && x.date <= end).length, 0);
+    const tx = totals(data.txs.filter(x => x.date >= wk && x.date <= end));
+    return { tasks: tasks.length, tasksDone: tasks.filter(x => x.done).length, due, hit, steps, spent: tx.exp, aside: tx.out };
+  }
+  function viewReview() {
+    const here = mondayOf(todayISO()), wk = ui.plan.week || here, box = el('div', { class: 'stack' }), r = P().reviews.find(x => x.week === wk), f = weekFacts(wk), next = addDays(wk, 7);
+    const go = w => { ui.plan.week = w; render(); };
+    box.append(el('section', { class: 'panel' }, el('div', { class: 'pl-nav' },
+      el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous week', text: '‹', onclick: () => go(addDays(wk, -7)) }),
+      el('div', { class: 'pl-nav-mid' }, el('b', { text: `${shortDay(wk)} – ${shortDay(addDays(wk, 6))}` }), el('span', { text: wk === here ? 'This week' : wk === addDays(here, -7) ? 'Last week' : seasonLabel(seasonKey('month', wk)) })),
+      el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next week', text: '›', disabled: wk >= here || null, onclick: () => go(addDays(wk, 7)) })),
+      el('div', { class: 'rv-facts' }, [[`${f.tasksDone}/${f.tasks}`, 'tasks done'], [f.due ? `${Math.round(f.hit / f.due * 100)}%` : '–', 'habits kept'], [String(f.steps), 'goal steps & logs'], [money(f.spent), 'spent'], [money(f.aside), 'set aside']].map(([a, b]) => el('div', {}, el('b', { class: 'num', text: a }), el('span', { text: b }))))));
+    let mood = r ? r.rating : null;
+    const moods = el('div', { class: 'rv-moods', role: 'group', 'aria-label': 'How did the week go?' }, MOODS.map(([v, e, l]) => el('button', { type: 'button', 'aria-pressed': String(mood === v), 'aria-label': l, title: l, onclick: ev => { mood = v; moods.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === ev.currentTarget))); } }, el('span', { text: e }), el('small', { text: l }))));
+    const ta = (id, label, ph, v) => { const x = el('textarea', { id, rows: 3, maxlength: 1000, placeholder: ph }); x.value = v || ''; return [el('label', { class: 'label', for: id, text: label }), x]; };
+    const [wl, wins] = ta('rvWins', 'What went well?', 'Wins, big or small', r && r.wins), [ll, lessons] = ta('rvLessons', 'What did not go well, and what will you change?', 'Be honest and kind to yourself', r && r.lessons);
+    const tops = [0, 1, 2].map(i => { const x = el('input', { maxlength: 100, placeholder: `Priority ${i + 1}`, 'aria-label': `Next week priority ${i + 1}` }); x.value = (r && r.next && r.next[i]) || ''; return x; });
+    box.append(el('section', { class: 'panel' }, el('h2', { text: r ? 'Your review' : 'Review this week' }),
+      el('div', { class: 'field' }, el('span', { class: 'label', text: 'How did the week go?' }), moods),
+      el('div', { class: 'field' }, wl, wins), el('div', { class: 'field' }, ll, lessons),
+      el('div', { class: 'field' }, el('span', { class: 'label', text: `Top 3 for the week of ${shortDay(next)}` }), el('div', { class: 'stack-sm' }, tops), el('span', { class: 'hint', text: 'These become tasks for that week.' })),
+      el('div', { class: 'acts', style: 'justify-content:flex-start' }, el('button', { type: 'button', class: 'btn primary', text: r ? 'Update review' : 'Save review', onclick: () => {
+        const nx = tops.map(x => x.value.trim()).filter(Boolean);
+        if (!mood && !wins.value.trim() && !lessons.value.trim() && !nx.length) { toast('Pick how the week went or write a line first.', 'warn'); return; }
+        const rec = r || { id: uid(), week: wk }; Object.assign(rec, { rating: mood, wins: wins.value.trim(), lessons: lessons.value.trim(), next: nx, at: Date.now() });
+        if (!r) P().reviews.push(rec);
+        let made = 0; nx.forEach(text => { if (!weekTasks(next).some(t => t.text.toLowerCase() === text.toLowerCase())) { P().tasks.push({ id: uid(), text, week: next, done: false, goalId: null, createdAt: Date.now() + made }); made++; } });
+        P().started = true; save(); render(); buzz(); toast(`Review saved.${made ? ` ${made} task${made === 1 ? '' : 's'} added for next week.` : ''}`); if (!r) confetti();
+      } }))));
+    const past = P().reviews.filter(x => x.week !== wk).sort((a, b) => b.week.localeCompare(a.week)).slice(0, 10);
+    if (past.length) box.append(el('section', { class: 'panel' }, sectionHead('Past reviews', null), el('div', { class: 'rv-list' }, past.map(x => el('button', { type: 'button', class: 'rv-item', onclick: () => go(x.week) },
+      el('span', { class: 'rv-mood', text: (MOODS.find(m => m[0] === x.rating) || [0, '📝'])[1] }), el('span', { class: 'rv-txt' }, el('b', { text: `Week of ${shortDay(x.week)}` }), el('span', { text: x.wins || x.lessons || (x.next || []).join(' · ') || '' })), el('span', { class: 'chev', text: '›' }))))));
+    return box;
+  }
+
+  /* ---------- Home card ---------- */
+  function planCard() {
+    const t = todayISO(), active = activeNow(t), habits = active.filter(g => g.kind === 'habit'), tasks = weekTasks(mondayOf(t)), open = tasks.filter(x => !x.done);
+    const go = s => { ui.sub.plan = s; setTab('plan'); };
+    if (!P().goals.length && !P().tasks.length) return el('section', { class: 'panel home-card hc-plan' }, el('div', { class: 'panel-head' }, el('h2', { class: 'hc-title' }, ico('flag'), 'Life plan')),
+      el('p', { class: 'hint', text: 'Set goals for the year, month or week across every part of life, build habits and track your growth.' }),
+      el('div', {}, el('button', { type: 'button', class: 'btn small primary', text: 'Start planning', onclick: () => go('today') })));
+    const behind = active.filter(g => paceOf(g).k === 'warn');
+    return el('section', { class: 'panel home-card hc-plan' }, el('div', { class: 'panel-head' }, el('h2', { class: 'hc-title' }, ico('flag'), 'Today\'s plan'), el('button', { class: 'linkbtn', type: 'button', text: 'Open →', onclick: () => go('today') })),
+      habits.length ? el('div', { class: 'hb-list compact' }, habits.slice(0, 4).map(g => habitTick(g, t))) : null,
+      open.length ? el('div', { class: 'tk-list' }, open.slice(0, 3).map(taskRow)) : tasks.length ? el('p', { class: 'hint good', text: `All ${tasks.length} tasks for this week are done. 🎉` }) : el('p', { class: 'hint', text: 'No tasks for this week yet.' }),
+      behind.length ? el('p', { class: 'hint warn', text: `${behind.length} goal${behind.length === 1 ? ' is' : 's are'} behind pace: ${behind.slice(0, 2).map(g => g.title).join(', ')}${behind.length > 2 ? '…' : ''}` }) : null);
+  }
+  function planAlerts() {
+    const t = todayISO(), wk = mondayOf(t), day = dateObj(t).getDay(), items = [], active = activeNow(t);
+    const left = active.filter(g => g.kind === 'habit' && (!g.habit || g.habit.per === 'day') && !(g.checks || []).includes(t));
+    if (left.length && new Date().getHours() >= 17) items.push({ tone: 'info', text: `${left.length} habit${left.length === 1 ? '' : 's'} still to tick today.`, go: 'plan', sub: 'today' });
+    if ((day === 0 || day >= 5) && !P().reviews.some(r => r.week === wk) && (P().goals.length || weekTasks(wk).length)) items.push({ tone: 'info', text: 'Your weekly review is due. It takes five minutes.', go: 'plan', sub: 'review', week: wk });
+    const behind = active.filter(g => g.kind !== 'habit' && paceOf(g).k === 'warn');
+    if (behind.length) items.push({ tone: 'warn', text: `${behind.length} goal${behind.length === 1 ? ' is' : 's are'} behind pace${behind.length === 1 ? `: ${behind[0].title}` : ''}.`, go: 'plan', sub: 'today' });
+    active.filter(g => g.kind !== 'habit' && progressOf(g) < 1).forEach(g => { const d = daysBetween(t, seasonRange(g.season).end); if (LV[g.season[0]] !== 'week' && d >= 0 && d <= 7) items.push({ tone: 'warn', text: `${g.title} ends ${d === 0 ? 'today' : `in ${d} day${d === 1 ? '' : 's'}`} at ${Math.round(progressOf(g) * 100)}%.`, go: 'plan', sub: 'goals' }); });
+    return items;
+  }
+
+  /* ---------- Life areas (More) ---------- */
+  function areaEditor(a) {
+    const name = el('input', { id: 'arName', maxlength: 40, required: true, placeholder: 'e.g. Business' }); name.value = a ? a.name : '';
+    const icon = el('input', { id: 'arIcon', maxlength: 4, placeholder: '⭐', style: 'font-size:1.3rem;text-align:center' }); icon.value = a ? a.icon : '';
+    let color = a ? a.color : SW[P().areas.length % SW.length];
+    const sw = el('div', { class: 'ce-colours', role: 'group', 'aria-label': 'Colour' }, SW.map(k => { const b = el('button', { type: 'button', class: 'ce-col', style: `--c:var(${k})`, 'aria-pressed': String(k === color), 'aria-label': `Colour ${k.slice(3)}` });
+      b.onclick = () => { color = k; sw.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); }; return b; }));
+    const used = a ? P().goals.filter(g => g.areaId === a.id).length : 0;
+    $('genTitle').textContent = a ? `Edit ${a.name}` : 'New life area';
+    $('genBody').replaceChildren(el('div', { class: 'row2', style: 'grid-template-columns:minmax(0,1fr) 80px' }, el('div', { class: 'field' }, el('label', { class: 'label', for: 'arName', text: 'Name' }), name), el('div', { class: 'field' }, el('label', { class: 'label', for: 'arIcon', text: 'Emoji' }), icon)),
+      el('div', { class: 'field' }, el('span', { class: 'label', text: 'Colour' }), sw), a ? el('p', { class: 'hint', text: used ? `${used} goal${used === 1 ? ' is' : 's are'} in this area.` : 'No goals in this area yet.' }) : null);
+    const acts = $('genActs'); acts.replaceChildren();
+    if (a) acts.append(armDelete(el('button', { type: 'button', class: 'btn danger', text: 'Delete' }), () => { P().goals.forEach(g => { if (g.areaId === a.id) g.areaId = null; }); P().areas = P().areas.filter(x => x !== a); save(); closeForm(); render(); toast(`${a.name} deleted.${used ? ' Its goals were kept with no area.' : ''}`); }));
+    acts.append(el('span', { class: 'spacer' }), el('button', { type: 'submit', class: 'btn primary', text: a ? 'Save' : 'Add area' }));
+    formCfg = { fields: [], onSubmit: () => { const n = name.value.trim(); if (!n) return false;
+      const f = { name: n, icon: icon.value.trim() || '⭐', color }; if (a) Object.assign(a, f); else P().areas.push({ id: uid(), ...f });
+      save(); setTimeout(render, 0); toast(a ? `${n} saved.` : `${n} added.`); return true; } };
+    $('formSheet').hidden = false; setTimeout(() => name.focus(), 60);
+  }
+  function areasPanel() {
+    const list = P().areas, move = (i, d) => { const j = i + d; if (j < 0 || j >= list.length) return; [list[i], list[j]] = [list[j], list[i]]; save(); render(); };
+    return el('div', { class: 'panel', id: 'areaPanel' }, el('div', { class: 'panel-head' }, el('h2', { text: 'Life areas' }), el('button', { class: 'linkbtn', type: 'button', text: '+ New', onclick: () => areaEditor(null) })),
+      el('p', { class: 'hint', text: 'The parts of life your Plan goals belong to. Rename them, change the emoji or colour, or add your own.' }),
+      el('div', { class: 'cm-list' }, list.map((a, i) => el('div', { class: 'cm-row' },
+        el('button', { type: 'button', class: 'cm-main', onclick: () => areaEditor(a), 'aria-label': `Edit ${a.name}` }, el('span', { class: 'avatar', style: `--c:var(${a.color})`, text: a.icon }),
+          el('span', { class: 'cm-txt' }, el('b', { text: a.name }), el('span', { text: `${P().goals.filter(g => g.areaId === a.id).length} goals` })), el('span', { class: 'cm-edit', text: 'Edit' })),
+        el('div', { class: 'cm-move' }, el('button', { type: 'button', class: 'icon-btn', text: '↑', 'aria-label': `Move ${a.name} up`, disabled: i === 0 || null, onclick: () => move(i, -1) }),
+          el('button', { type: 'button', class: 'icon-btn', text: '↓', 'aria-label': `Move ${a.name} down`, disabled: i === list.length - 1 || null, onclick: () => move(i, 1) }))))));
+  }
+
+  /* ---------- Season plan PDF ---------- */
+  async function exportPlanPDF(k) {
+    showUpdating('Preparing your plan PDF…');
+    try {
+      const { jsPDF } = await loadPdfLib();
+      const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+      const PW = 210, PH = 297, M = 14, CW = PW - 2 * M; let y = 0;
+      const fill = c => doc.setFillColor(...(Array.isArray(c) ? c : RGB[c])), ink = c => doc.setTextColor(...(Array.isArray(c) ? c : RGB[c])), stroke = c => doc.setDrawColor(...(Array.isArray(c) ? c : RGB[c]));
+      const font = (s, st = 'normal') => { doc.setFont('helvetica', st); doc.setFontSize(s); };
+      const T = (s, x, yy, o) => doc.text(pdfText(s), x, yy, o);
+      const ensure = h => { if (y + h > PH - 18) { doc.addPage(); y = 18; } };
+      const list = goalsIn(k), { start, end } = seasonRange(k);
+      fill('accent'); doc.rect(0, 0, PW, 38, 'F'); ink('white');
+      font(9, 'bold'); T('LEDGER  ·  LIFE PLAN', M, 11); font(22, 'bold'); T(seasonLabel(k), M, 23);
+      font(9.5); T(P().themes[k] ? `Theme: "${P().themes[k]}"` : `${niceDate(start)} to ${niceDate(end)}`, M, 31);
+      font(8); T(`Generated ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`, PW - M, 11, { align: 'right' });
+      y = 46;
+      const boxes = [['Overall progress', `${Math.round(seasonProgress(k) * 100)}%`], ['Goals', String(list.length)], ['Done', String(list.filter(g => progressOf(g) >= 1).length)], ['Behind pace', String(list.filter(g => paceOf(g).k === 'warn').length)]];
+      const bw = (CW - 9) / 4;
+      boxes.forEach(([l, v], i) => { const x = M + i * (bw + 3); fill('sunk'); doc.roundedRect(x, y, bw, 20, 2.5, 2.5, 'F'); font(7, 'bold'); ink('muted'); T(l.toUpperCase(), x + 4, y + 6.5); font(14, 'bold'); ink('fg'); T(v, x + 4, y + 15); });
+      y += 28;
+      font(8.5); ink('muted'); T(`${Math.round(elapsedIn(k) * 100)}% of the season has passed. "Ahead", "On track" and "Behind" compare each goal's progress with the time gone.`, M, y); y += 8;
+      const groups = P().areas.map(a => [a.name, CAT_RGB[a.color] || RGB.accent, list.filter(g => g.areaId === a.id)]).concat([['No area', RGB.muted, list.filter(g => !areaOf(g))]]).filter(x => x[2].length);
+      groups.forEach(([name, col, l]) => {
+        ensure(20); y += 3; fill(col); doc.rect(M, y - 4, 2.2, 5.5, 'F'); font(12.5, 'bold'); ink('fg'); T(name, M + 5, y); y += 6;
+        l.forEach(g => {
+          const p = progressOf(g), pc = paceOf(g), why = g.why ? doc.splitTextToSize(pdfText(`Why: ${g.why}`), CW - 4).slice(0, 2) : [];
+          const steps = g.kind === 'steps' ? (g.steps || []) : [];
+          ensure(17 + why.length * 4 + Math.min(steps.length, 12) * 4.4);
+          font(10, 'bold'); ink('fg'); T(doc.splitTextToSize(pdfText(g.title), CW - 40)[0], M, y);
+          font(8, 'bold'); ink(pc.k === 'warn' || pc.k === 'over' ? 'over' : pc.k === 'none' ? 'muted' : 'ok'); T(`${pc.label}  ${Math.round(p * 100)}%`, PW - M, y, { align: 'right' }); y += 3;
+          fill('sunk'); doc.roundedRect(M, y, CW, 2.6, 1.3, 1.3, 'F'); if (p > 0) { fill(col); doc.roundedRect(M, y, Math.max(2.6, CW * p), 2.6, 1.3, 1.3, 'F'); } y += 6.5;
+          font(8.5); ink('muted'); T(`${KIND[g.kind][0]}  ·  ${pdfText(goalSummary(g))}`, M, y); y += 4.2;
+          if (why.length) { font(8.5, 'italic'); doc.text(why, M, y); y += why.length * 4; }
+          steps.slice(0, 12).forEach(s => { font(8.5); stroke('muted'); doc.setLineWidth(.25); doc.rect(M + 1, y - 2.6, 2.8, 2.8); if (s.done) { fill(col); doc.rect(M + 1.5, y - 2.1, 1.8, 1.8, 'F'); } ink(s.done ? 'muted' : 'fg'); T(doc.splitTextToSize(pdfText(s.text), CW - 10)[0], M + 6, y); y += 4.4; });
+          y += 3;
+        });
+      });
+      const revs = P().reviews.filter(r => r.week >= mondayOf(start) && r.week <= end).sort((a, b) => a.week.localeCompare(b.week));
+      if (revs.length) {
+        ensure(18); y += 4; font(12.5, 'bold'); ink('fg'); T('Weekly reviews', M, y); y += 6;
+        revs.forEach(r => { const body = [r.wins && `Went well: ${r.wins}`, r.lessons && `To change: ${r.lessons}`, (r.next || []).length && `Next: ${r.next.join('; ')}`].filter(Boolean).map(s => doc.splitTextToSize(pdfText(s), CW - 4).slice(0, 3)).flat();
+          ensure(8 + body.length * 4); font(9, 'bold'); ink('fg'); T(`Week of ${shortDay(r.week)}${r.rating ? `  ·  ${(MOODS.find(m => m[0] === r.rating) || [0, 0, ''])[2]}` : ''}`, M, y); y += 4.4;
+          font(8.5); ink('muted'); if (body.length) { doc.text(body, M, y); y += body.length * 4; } y += 2.5; });
+      }
+      const pages = doc.getNumberOfPages();
+      for (let i = 1; i <= pages; i++) { doc.setPage(i); stroke('line'); doc.setLineWidth(.3); doc.line(M, PH - 12, PW - M, PH - 12); font(7.5); ink('muted'); T(`Ledger  ·  ${seasonLabel(k)} plan  ·  made on this device; nothing was uploaded`, M, PH - 7.5); T(`Page ${i} of ${pages}`, PW - M, PH - 7.5, { align: 'right' }); }
+      const blob = doc.output('blob'); $('updating').hidden = true;
+      if (await saveFile(`Ledger-plan-${k}.pdf`, blob, 'application/pdf')) { toast('Plan ready. Save it or share it from the menu that opened.'); buzz(); }
+    } catch (e) { $('updating').hidden = true; toast(`Couldn't make the PDF (${e.message}).`, 'over'); }
+  }
+
   /* ---------- More ---------- */
   function currencySelect(id) {
     const s = el('select', { id }, CURRENCIES.map(([v, n]) => el('option', { value: v, text: `${v} · ${n}` })));
@@ -1368,7 +2096,7 @@
       el('p', { class: 'hint', text: 'New versions install by themselves when you open Ledger with internet. Your data is never touched by an update.' }),
       el('div', { class: 'acts', style: 'justify-content:flex-start' }, el('button', { class: 'btn small', type: 'button', text: 'Check for updates now', onclick: () => checkForUpdate(true) }),
         el('button', { class: 'btn small', type: 'button', text: "What's new", onclick: whatsNew }))));
-    box.append(categoriesPanel());
+    box.append(categoriesPanel(), areasPanel());
     const th = getTheme();
     box.append(el('div', { class: 'panel' }, el('h2', { text: 'Appearance' }),
       el('div', { class: 'seg', role: 'group', 'aria-label': 'Theme' }, [['system', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([k, label]) =>
@@ -1567,7 +2295,7 @@
   const closeSheet = () => { $('sheet').hidden = true; sheet.editing = null; closePicker(); rcReset(); calcHide(); };
   $('sheetClose').onclick = closeSheet;
   $('sheet').addEventListener('click', e => { if (e.target === $('sheet')) closeSheet(); });
-  $('fab').onclick = () => openTxSheet(null, ui.tab === 'trans' && ui.sub.trans === 'calendar' && ui.calDay ? ui.calDay : null);
+  $('fab').onclick = () => ui.tab === 'plan' ? (ui.sub.plan === 'savings' ? goalForm(null) : goalEditor(null, ui.sub.plan === 'habits' ? { kind: 'habit' } : {})) : openTxSheet(null, ui.tab === 'trans' && ui.sub.trans === 'calendar' && ui.calDay ? ui.calDay : null);
 
   function sheetHint() {
     const h = $('tHint'); h.className = 'hint'; h.textContent = ''; pickLabel();
@@ -2005,7 +2733,7 @@
     $('formSheet').hidden = false;
     setTimeout(() => { const i = body.querySelector('input'); if (i) i.focus(); }, 60);
   }
-  const closeForm = () => { $('formSheet').hidden = true; formCfg = null; };
+  const closeForm = () => { $('formSheet').hidden = true; formCfg = null; detailId = null; };
   function openInfo(title, nodes, doneLabel = 'Done') {
     formCfg = null; $('genTitle').textContent = title;
     $('genBody').replaceChildren(...nodes);
@@ -2467,6 +3195,12 @@
     openInfo(`What's new in v${APP_VERSION}`, [
       el('p', { class: 'hint', text: 'All your transactions, budgets, goals and settings carried over.' }),
       el('ul', { class: 'steps' },
+        li('New Plan tab (it replaces Goals): plan a year, quarter, month or week with a theme, and set goals in every life area: faith, health, career, finance, learning, family, personal growth, rest, giving and home.'),
+        li('Track each goal your way: a checklist of milestones, a number target (12 books, 100 km, or money that follows your Ledger savings), or a daily or weekly habit with streaks and a calendar heatmap.'),
+        li('Break big goals into quarters, months or weeks; targets are shared out for you. "On track", "Ahead" or "Behind" compares progress with the time gone.'),
+        li("Today shows the habits to tick and this week's tasks. Add a step to this week with one tap and carry unfinished tasks forward."),
+        li("Weekly review: rate the week, note wins and lessons, and set next week's top 3. Ledger adds your spending and savings for the week."),
+        li('Life balance wheel, ideas to start from, calendar reminders (Google Calendar or any calendar) and a season PDF. Your savings goals are under Plan → Savings.'),
         li('New entry types: Savings, Investment and Insurance. They come out of your income and show as "set aside", not as spending. A savings entry can go straight into a savings goal.'),
         li('Edit any category: More → Categories lets you rename, recolour, set limits, add subcategories, reorder or delete. In the category picker, tap Edit.'),
         li('Home looks tidier: compact figure tiles, amounts in the regular bold font, and a slimmer tab bar.'),
@@ -2501,7 +3235,7 @@
   }
 
   /* ================= boot ================= */
-  const h = location.hash.slice(1); if (TITLES[h]) ui.tab = h;
+  const h = location.hash.slice(1); if (TITLES[h]) ui.tab = h; else if (h === 'goals') { ui.tab = 'plan'; ui.sub.plan = 'savings'; }
   document.querySelectorAll('#bottomNav button svg').forEach(svg => { const w = el('span', { class: 'ico' }); svg.replaceWith(w); w.append(svg); });
   if (cloudOn() && navigator.onLine && (data.cloud || !data.onboarded)) loadGis().catch(() => {});
   bioAvailable();
